@@ -41,22 +41,31 @@ test("the service's model id is put in the connection of a blank report, the res
 });
 
 test("a file that has the id, or whose id the service cannot give, is returned as it is", async () => {
-  const blank = await blankPbix(DATASET);
+  const blank = await blankPbix("11111111-1111-1111-1111-111111111111");
   exported = await exportWith({ Connections: [{ ConnectionType: "pbiServiceLive", PbiServiceModelId: 7 }] });
   const withId = await withServiceModelId(blank, { id: "copy" });
-  exported = new Error("Power BI refused to export the report (404)");
-  expect(await withServiceModelId(blank, { id: "copy" })).toBe(blank);
   expect(await withServiceModelId(withId, { id: "copy" })).toBe(withId);
+  // Another model, whose id is not known yet.
+  const other = await blankPbix("33333333-3333-3333-3333-333333333333");
+  exported = new Error("Power BI refused to export the report (404)");
+  expect(await withServiceModelId(other, { id: "copy" })).toBe(other);
   exported = await exportWith({ Connections: [] });
-  expect(await withServiceModelId(blank, { id: "copy" })).toBe(blank);
+  expect(await withServiceModelId(other, { id: "copy" })).toBe(other);
 });
 
 test("an export refused just after the import is asked again; Desktop's check of the connection", async () => {
-  const blank = await blankPbix(DATASET);
+  const blank = await blankPbix("22222222-2222-2222-2222-222222222222");
   expect(await opensInDesktop(blank)).toBe(false);
   exported = await exportWith({ Connections: [{ ConnectionType: "pbiServiceLive", PbiServiceModelId: 42 }] });
   failures = 2;
   const fixed = await withServiceModelId(blank, { id: "copy" }, [0, 1, 1]);
   expect((await connectionsOf(fixed)).Connections[0].PbiServiceModelId).toBe(42);
   expect(await opensInDesktop(fixed)).toBe(true);
+});
+
+test("a model's id once known is not asked again", async () => {
+  exported = new Error("Power BI refused to export the report (404)");
+  // DATASET's id (1692486) was given by the first test's export.
+  const fixed = await withServiceModelId(await blankPbix(DATASET), { id: "another copy" });
+  expect((await connectionsOf(fixed)).Connections[0].PbiServiceModelId).toBe(1692486);
 });

@@ -2,7 +2,7 @@
  * Reports as rows. A report added by link is read with the best the user's rights allow: its definition (PBIR, or the
  * old format shown as PBIR) gives everything — pages, visuals with fields and formats, filters, bookmarks, report
  * measures (`detail` "definition"); else a hidden embed gives its pages and visuals (`detail` "embed": view only).
- * Builder reports (`kind` "pbix") are written back to Power BI from their rows (server/elements/report.ts).
+ * Builder reports (`kind` "pbix") have no rows: they are folders of PBIR files (server/folders).
  */
 import type { Database } from "bun:sqlite";
 import { parseLink } from "@shared/links";
@@ -15,7 +15,7 @@ import { embeddedStructure } from "../capture/browser";
 import { currentUserId, row, rows, run, sqlite } from "../db";
 import { addDataset, datasetByPbi } from "./datasets";
 
-export type ReportRow = { id: number; name: string; description: string | null; url: string | null; kind: "library" | "pbix"; detail: "definition" | "embed"; format: string | null; pbi_id: string | null; workspace_id: string | null; app_id: string | null; dataset_id: number | null; pbi_dataset_id: string | null; pbi_dataset_workspace_id: string | null; file_id: string | null; live: number | null; theme: string | null; owner_id: number | null; public: number; refreshed_at: string | null };
+export type ReportRow = { id: number; name: string; description: string | null; url: string | null; kind: "library" | "pbix"; detail: "definition" | "embed"; format: string | null; pbi_id: string | null; workspace_id: string | null; app_id: string | null; dataset_id: number | null; pbi_dataset_id: string | null; pbi_dataset_workspace_id: string | null; file_id: string | null; live: number | null; theme: string | null; owner_id: number | null; public: number; refreshed_at: string | null; folder?: string | null; folder_place?: "browser" | "server" | null };
 
 export const reportRow = (id: number) => row<ReportRow>("SELECT * FROM report WHERE id = ?", id);
 export const reportRef = (r: Pick<ReportRow, "pbi_id" | "workspace_id" | "app_id">): Ref => ({ id: r.pbi_id ?? "", groupId: r.workspace_id ?? undefined, appId: r.app_id ?? undefined });
@@ -52,6 +52,7 @@ export async function addReport(link: string, o: { description?: string; public?
 export async function readReport(id: number) {
   const r = reportRow(id);
   if (!r) throw new Error(`No report ${id}`);
+  if (r.kind === "pbix") throw new Error("A Builder report is its folder's files: open it in the Builder.");
   const ref = reportRef(r);
   // Its model: the library's, else added (a model the user cannot read leaves the report without one).
   if (r.pbi_dataset_id && !r.dataset_id) {

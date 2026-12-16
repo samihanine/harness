@@ -123,7 +123,8 @@ function reminder(t: TurnInfo, tools: Tool[], tables: string[], ctx: ToolContext
   const writes = ctx.writable;
   if (it) {
     const mine = writes.some((w) => "kind" in w && w.kind === it.kind && Number(w.id) === it.id);
-    lines.push(`${mine ? "You may change" : "On screen (read only)"}: ${label(it.kind, it.id)}${it.kind === "report" ? ` — its rows: WHERE report_id = ${it.id}` : it.kind === "presentation" ? ` — its rows: WHERE presentation_id = ${it.id}` : it.kind === "analysis" ? ` — its rows: WHERE analysis_id = ${it.id}` : ""}.`);
+    const folder = it.kind === "report" && row<{ n: number }>("SELECT 1 AS n FROM report WHERE id = ? AND kind = 'pbix' AND folder_place IS NOT NULL", it.id);
+    lines.push(`${mine ? "You may change" : "On screen (read only)"}: ${label(it.kind, it.id)}${folder ? " — a folder of PBIR files: report_outline, read_report_files, write_report_files / add_report_visuals, preview_report" : it.kind === "report" ? ` — its rows: WHERE report_id = ${it.id}` : it.kind === "presentation" ? ` — its rows: WHERE presentation_id = ${it.id}` : it.kind === "analysis" ? ` — its rows: WHERE analysis_id = ${it.id}` : ""}.`);
   } else if (writes.some((w) => "created" in w)) lines.push(`Nothing chosen yet: you may create ${writes.flatMap((w) => ("created" in w ? w.kinds : [])).join(" or ")} (INSERT its row: it becomes the conversation's).`);
   if (t.created.length && t.scope.teams) lines.push(`Documents of this chat (you may change them): ${t.created.map((c) => label(c.kind, c.id)).join(", ")}.`);
   if (writes.some((w) => "kind" in w && w.kind === "conversation")) lines.push(`Your conversation id: '${t.conversationId}' (its state rows).`);

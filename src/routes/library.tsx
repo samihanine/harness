@@ -21,7 +21,7 @@ export const Route = createFileRoute("/library")({ component: Library, validateS
 type TabId = "dataset" | "report" | "resource" | "presentation" | "analysis" | "layout" | "messenger" | "conversation" | "tables";
 const TABS: { id: TabId; label: string; icon: React.ReactNode; hint: string }[] = [
   { id: "dataset", label: "Semantic models", icon: <DatabaseIcon />, hint: "Power BI models added by their link: their tables, columns, measures and relationships are read when added (Refresh reads them again). Public ones are everyone's." },
-  { id: "report", label: "Reports", icon: <BarChart3Icon />, hint: "Power BI reports: added by link (read only: shown and taken as inspiration) or dropped as .pbix in the Builder (changed by the assistant). Its definition is read when the access allows it, else it is embed only." },
+  { id: "report", label: "Reports", icon: <BarChart3Icon />, hint: "Power BI reports: added by link (read only: shown and taken as inspiration) or Builder reports — folders of PBIR files changed by the assistant. Its definition is read when the access allows it, else it is embed only." },
   { id: "resource", label: "Documents", icon: <FileTextIcon />, hint: "SharePoint / OneDrive documents by their link (a folder's link adds its files), read as markdown. The assistant finds them by their name and description: write a good description." },
   { id: "presentation", label: "Presentations", icon: <PresentationIcon />, hint: "Your presentations (Presenter): slides, their Power BI views and filters." },
   { id: "analysis", label: "Analyses", icon: <FlaskConicalIcon />, hint: "Your analyses (Data Scientist): sources, tables, columns, filters, formats." },

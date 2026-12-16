@@ -64,7 +64,7 @@ export const db = {
 };
 
 /** The library's rows the screens use. */
-export type ReportRow = { id: number; name: string; description: string | null; url: string | null; kind: "library" | "pbix"; detail: "definition" | "embed"; pbi_id: string | null; workspace_id: string | null; app_id: string | null; dataset_id: number | null; owner_id: number | null; public: number; error?: string | null };
+export type ReportRow = { id: number; name: string; description: string | null; url: string | null; kind: "library" | "pbix"; detail: "definition" | "embed"; pbi_id: string | null; workspace_id: string | null; app_id: string | null; dataset_id: number | null; owner_id: number | null; public: number; error?: string | null; format?: string | null; folder?: string | null; folder_place?: "browser" | "server" | null };
 export type DatasetRow = { id: number; name: string; description: string | null; url: string | null; pbi_id: string; workspace_id: string | null; app_id: string | null; owner_id: number | null; public: number };
 export type ResourceRow = { id: number; name: string; description: string | null; url: string; folder_url: string | null; error: string | null; owner_id: number | null; public: number };
 

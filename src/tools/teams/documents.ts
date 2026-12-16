@@ -1,13 +1,13 @@
 /**
  * Documents made in a Teams answer: a file sent in the chat taken into the app (an Excel / CSV sheet as an analysis's
- * raw source, a .pbix as a Builder report), then changed in SQL like on the screens, and attached to the answer as the
- * file made from its rows (.xlsx with CUBE formulas, .pptx, .pbix). Only the documents of this chat can be changed.
+ * raw source, a .pbix as a Builder report's folder), then changed like on the screens, and attached to the answer as the
+ * file made from it (.xlsx with CUBE formulas, .pptx, .pbix). Only the documents of this chat can be changed.
  */
 import { z } from "zod";
 import { row } from "@server/db";
 import { saveFile } from "@server/files";
 import { importFile } from "@server/analysis/sources";
-import { createPbixReport } from "@server/library/builder";
+import { serverReportFromPbix } from "@server/folders/report";
 import { teamsApi } from "@server/teams/api";
 import { tool, type ToolContext } from "../tool";
 import { adoptItem } from "../db/sql";
@@ -22,7 +22,7 @@ const ofThisChat = (ctx: ToolContext, kind: string, id: number) => ctx.writable.
 export const importMessageFile = tool({
   name: "import_message_file",
   description:
-    "Take a file sent in the chat into the app to work on it whole: an Excel / CSV sheet becomes a raw source of an analysis (a new one titled `title`, or analysis_id of this chat) — a SQL table raw_<source id> with all its rows, then analysis tables on it; a .pbix becomes a Builder report (changed with sql, sent back with attach_document).",
+    "Take a file sent in the chat into the app to work on it whole: an Excel / CSV sheet becomes a raw source of an analysis (a new one titled `title`, or analysis_id of this chat) — a SQL table raw_<source id> with all its rows, then analysis tables on it; a .pbix becomes a Builder report (a folder of PBIR files: changed with report_outline / write_report_files / add_report_visuals, sent back with attach_document).",
   args: z.object({ message_id: z.string(), filename: z.string().optional(), sheet: z.string().optional(), title: z.string().max(150).optional(), analysis_id: z.number().int().optional() }),
   changes: true,
   async run(a, ctx) {
@@ -30,9 +30,10 @@ export const importMessageFile = tool({
     if (!api.attachment) throw new Error("Teams attachments are unavailable.");
     const file = await api.attachment(chatOf(ctx), a.message_id, a.filename, /\.(xlsx|xlsm|csv|pbix)$/i);
     if (/\.pbix$/i.test(file.name)) {
-      const id = await createPbixReport(file.data, a.title ?? file.name, { status: ctx.status });
+      ctx.status("Reading the report…");
+      const id = await serverReportFromPbix(file.data, (a.title ?? file.name).replace(/\.pbix$/i, ""), ctx.status);
       adoptItem(ctx, { kind: "report", id });
-      return `Builder report ${id} made from "${file.name}" (message ${a.message_id}): change it with sql, then attach_document kind report id ${id}.`;
+      return `Builder report ${id} made from "${file.name}" (message ${a.message_id}): report_outline, change it (write_report_files, add_report_visuals), preview_report, then attach_document kind report id ${id}.`;
     }
     let analysisId = a.analysis_id;
     if (analysisId && !ofThisChat(ctx, "analysis", analysisId)) throw new Error(`Analysis ${analysisId} was not made in this chat.`);
@@ -49,7 +50,7 @@ export const importMessageFile = tool({
 
 export const attachDocument = tool({
   name: "attach_document",
-  description: "Attach a document of this chat to your answer, as the file made from its rows now: an analysis (.xlsx: its tables with CUBE formulas connected to Power BI), a presentation (.pptx) or a Builder report (.pbix). A file is sent only with the answer that calls this.",
+  description: "Attach a document of this chat to your answer, as the file made from it now: an analysis (.xlsx: its tables with CUBE formulas connected to Power BI), a presentation (.pptx) or a Builder report (.pbix). A file is sent only with the answer that calls this.",
   args: z.object({ kind: z.enum(["report", "presentation", "analysis"]), id: z.number().int() }),
   changes: true,
   async run(a, ctx) {

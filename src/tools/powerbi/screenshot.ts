@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import { captureReport, forgetReport } from "@server/capture/browser";
-import { reportWritten } from "@server/elements/report";
+import { folderFiles, folderReport, previewReport } from "@server/folders/report";
 import { pbiFilters } from "@shared/links";
 import { reportOf } from "../db/items";
 import { base64, tool, type ToolContext } from "../tool";
@@ -18,12 +18,16 @@ export const viewFilter = z.object({
 });
 
 /** A picture of a report (used by the tool and by Teams answers). */
-export async function reportPicture(ctx: ToolContext, a: { report_id?: number; page?: string; visual?: string; filters?: z.infer<typeof viewFilter>[] }) {
-  const r = reportOf(ctx, a.report_id);
-  if (r.kind === "pbix") {
-    ctx.status("Waiting for the report to be written to Power BI…");
-    await reportWritten(r.id);
+export async function reportPicture(ctx: ToolContext, a: { report_id?: number; page?: string; visual?: string; filters?: z.infer<typeof viewFilter>[] }, o: { previewed?: boolean } = {}) {
+  // A Builder report: its folder's files shown in Power BI first (imported again only when they changed).
+  const wanted = a.report_id ?? (ctx.item?.kind === "report" ? ctx.item.id : undefined);
+  const folder = wanted ? folderReport(wanted) : undefined;
+  if (folder?.kind === "pbix" && folder.folder_place && !o.previewed) {
+    ctx.status("Showing the folder's report in Power BI…");
+    const x = await previewReport(folder.id, await folderFiles(folder, folder.folder_place === "browser" ? ctx.browser : undefined), ctx.status);
+    if (x.imported) ctx.effect("reload", { reportId: folder.id });
   }
+  const r = reportOf(ctx, a.report_id);
   // The user's view: its state taken from the report on screen (Trainer, when nothing else is asked).
   const onScreen = ctx.conversation.screen === "trainer" && ctx.item?.kind === "report" && ctx.item.id === r.id;
   const state = onScreen && !a.page && !a.filters?.length ? await ctx.browser("report.bookmark").catch(() => undefined) : undefined;
@@ -43,7 +47,7 @@ export async function reportPicture(ctx: ToolContext, a: { report_id?: number; p
 export const getPageScreenshot = tool({
   name: "get_page_screenshot",
   description:
-    "See a report page as a picture, as Power BI draws it. Without arguments on the Trainer: exactly what the user sees now. Otherwise a page (page.name or display_name) and optionally one visual (visual.name or title) of a report, with filters. Use it to check a visual change (a Builder report is pictured once its last change is written), read a chart, or compare with a picture.",
+    "See a report page as a picture, as Power BI draws it. Without arguments on the Trainer: exactly what the user sees now. Otherwise a page (page.name or display_name) and optionally one visual (visual.name or title) of a report, with filters. Use it to check a visual change (a Builder report is pictured from its folder's files as they are), read a chart, or compare with a picture.",
   args: z.object({
     report_id: z.number().int().optional().describe("report.id (default: the conversation's report)."),
     page: z.string().optional(),

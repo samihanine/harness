@@ -158,8 +158,8 @@ export const hierarchy = sqliteTable("hierarchy", {
 /**
  * A report. `detail`: "definition" when its PBIR is read (pages, visuals with fields, formats, filters, bookmarks:
  * everything), "embed" when only an embed could read it (pages and visuals, no fields nor format: view only).
- * `kind`: "library" (added by link, read only), "pbix" (a Builder report: the user's dropped or created .pbix, its
- * private copy in their My workspace — the one the AI changes).
+ * `kind`: "library" (added by link, read only), "pbix" (a Builder report: a PBIR folder — `folder` — whose JSON files
+ * the AI changes; its preview is a private copy in the user's My workspace, `pbi_id`).
  */
 export const report = sqliteTable(
   "report",
@@ -182,6 +182,9 @@ export const report = sqliteTable(
     file_id: text("file_id"),
     live: flag("live"),
     theme: text("theme"),
+    /** Builder: the report's PBIR folder — its name on the user's computer (`folder_place` "browser": the screen holds the access), or its path on the server ("server": made by a Teams assistant). */
+    folder: text("folder"),
+    folder_place: text("folder_place"),
     owner_id: owner(),
     public: flag("public").notNull().default(true),
     refreshed_at: text("refreshed_at"),

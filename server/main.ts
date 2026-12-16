@@ -32,8 +32,11 @@ import { TABLES } from "./db/sql";
 import { addDataset, refreshDataset } from "./library/datasets";
 import { addReport, readReport } from "./library/reports";
 import { addResource, refreshResource } from "./library/resources";
-import { createPbixReport } from "./library/builder";
-import { reportPbix, reportStatus } from "./elements/report";
+import { convertOldReports, folderFiles, folderReport, folderReportPbix, insertFolderReport, newReportFiles, previewErrors, previewing, previewReport, pulledFiles, serverReportFromPbix, writeFolder } from "./folders/report";
+import { serverStore, type FileContent } from "./folders/store";
+import { isLegacy, legacyToPbir } from "./pbi/legacy";
+import { partsOf } from "./folders/store";
+import { datasetRow } from "./library/datasets";
 import { analysisXlsx } from "./analysis/xlsx";
 import { tableData } from "./analysis/compute";
 import { importFile } from "./analysis/sources";
@@ -259,18 +262,64 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
     const { dax } = await import("./pbi/dax");
     return json([...(await dax({ id: d.pbi_id, groupId: d.workspace_id ?? undefined }, b.query))]);
   }
-  // Builder: a dropped .pbix becomes the user's report (imported privately in their My workspace), downloaded from its rows.
-  if (p === "/api/builder/reports" && m === "POST") {
-    const b = (await req.json()) as { fileId: string; name: string; description?: string };
-    const data = (await readStoredFile(b.fileId)).data;
-    return json({ id: await createPbixReport(new Uint8Array(data), b.name.replace(/\.pbix$/i, ""), { description: b.description }) });
+  // Builder: a report is a folder of PBIR files — on the user's computer (the screen holds the access and sends its
+  // files), or on the server (made by an assistant). Its preview is a copy in My workspace made from the files.
+  if (p === "/api/builder/new" && m === "POST") {
+    // A new report's files (a blank page live-connected to the model), written by the screen into the folder chosen.
+    const b = (await req.json()) as { name: string; datasetId: number };
+    const d = datasetRow(b.datasetId);
+    if (!d || !(d.public || d.owner_id === userId)) return fail("No such semantic model", 404);
+    return json(await newReportFiles(b.name, d));
   }
-  const rep = p.match(/^\/api\/reports\/(\d+)\/(pbix|status)$/);
-  if (rep && m === "GET") {
-    const id = Number(rep[1]);
-    const name = nameOf("report", id);
-    if (rep[2] === "status") return json(reportStatus(id));
-    return download(await reportPbix(id), "application/octet-stream", `${safe(name)}.pbix`);
+  if (p === "/api/builder/folders" && m === "POST") {
+    // A folder of the user's computer opened (or just made) as a report.
+    const b = (await req.json()) as { name: string; folder: string; datasetId?: number | null };
+    return json({ id: insertFolderReport(b.name.replace(/\.Report$/i, "") || "Report", { folder: b.folder, place: "browser", datasetId: b.datasetId ?? null }) });
+  }
+  if (p === "/api/builder/pbix" && m === "POST") {
+    // A .pbix dropped: its report becomes a folder on the server (to look at, or to save on the computer).
+    const b = (await req.json()) as { fileId: string; name: string };
+    return json({ id: await serverReportFromPbix(new Uint8Array((await readStoredFile(b.fileId)).data), b.name.replace(/\.pbix$/i, "")) });
+  }
+  if (p === "/api/builder/convert" && m === "POST") {
+    // The old format (one report.json) as PBIR files: what the assistant works on.
+    const b = (await req.json()) as { files: FileContent[] };
+    const parts = partsOf(b.files);
+    if (!isLegacy(parts)) return fail("The folder is already in the PBIR format", 400);
+    const files = legacyToPbir(parts).parts.filter((x) => x.path.startsWith("definition/")).map((x) => ({ path: x.path, text: Buffer.from(x.payload, "base64").toString("utf8") }));
+    return json({ files, removed: ["report.json"] });
+  }
+  const bld = p.match(/^\/api\/builder\/reports\/(\d+)\/(preview|status|pull|pbix|files|folder|model)$/);
+  if (bld) {
+    const r = folderReport(Number(bld[1]));
+    if (!r || r.kind !== "pbix" || r.owner_id !== userId) return fail("No such Builder report", 404);
+    const what = bld[2];
+    const sent = m === "POST" ? ((await req.json().catch(() => ({}))) as { files?: FileContent[]; folder?: string; datasetId?: number | null }) : {};
+    // The folder's files: sent by the screen (the user's folder), else read on the server.
+    const files = async () => sent.files ?? (r.folder_place === "server" ? await folderFiles(r) : []);
+    if (what === "status") return json({ previewing: previewing(r.id), error: previewErrors.get(r.id) });
+    if (what === "preview" && m === "POST") return json(await previewReport(r.id, await files()));
+    if (what === "pbix" && (m === "POST" || m === "GET")) return download(await folderReportPbix(r.id, await files()), "application/octet-stream", `${safe(r.name)}.pbix`);
+    if (what === "files" && m === "GET") {
+      if (r.folder_place !== "server") return fail("The report's folder is on the user's computer", 400);
+      return json(await folderFiles(r));
+    }
+    if (what === "pull" && m === "POST") {
+      // A save in Power BI's editor: the folder follows (the screen writes the files to the user's folder).
+      const current = await files();
+      const out = await pulledFiles(r.id, current);
+      if (r.folder_place === "server") await writeFolder(r, serverStore(r.folder!), out.files, out.removed);
+      return json(out);
+    }
+    if (what === "folder" && m === "POST") {
+      // The report saved in a folder of the user's computer (it was on the server): the screen holds it from now on.
+      run("UPDATE report SET folder = ?, folder_place = 'browser' WHERE id = ?", sent.folder ?? r.name, r.id);
+      return json({ ok: true });
+    }
+    if (what === "model" && m === "POST") {
+      run("UPDATE report SET dataset_id = ? WHERE id = ?", sent.datasetId ?? null, r.id);
+      return json({ ok: true });
+    }
   }
   // Data Scientist: the analysis's tables computed (DAX or SQL), a file's sheet imported, the workbook with CUBE formulas.
   const ana = p.match(/^\/api\/analyses\/(\d+)\/(import|xlsx)$/);
@@ -378,6 +427,7 @@ const server = Bun.serve({
 });
 
 void cleanFiles();
+void convertOldReports();
 startTeams();
 setInterval(() => void cleanFiles(), 86_400_000).unref?.();
 for (const sig of ["SIGINT", "SIGTERM"] as const)

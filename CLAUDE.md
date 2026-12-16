@@ -5,8 +5,8 @@ reports, analyses linked to Power BI, and PowerPoint decks, with AI assistants t
 rows of one SQLite database; the assistants read and change it with SQL; the real files are made from the rows.
 Every screen is a `Workspace` (`src/components/workspace.tsx`): the assistant on the left (foldable, resizable; its
 header chooses the documents, the conversation, its feedback), the screen's title and item (renamable), its tabs as
-pills, its content. Screens: Trainer (Report / Structure / Semantic model), Builder (a dropped .pbix: Report /
-Structure / Semantic model / References, view or edit), Data Scientist (one tab per table / Sources / DAX), Presenter
+pills, its content. Screens: Trainer (Report / Structure / Semantic model), Builder (a .Report folder: Report /
+Files / Semantic model / References, view or edit), Data Scientist (one tab per table / Sources / DAX), Presenter
 (Content / Visual / Present), Messager (Teams assistants), Library (every table in a grid), Settings (General / AI /
 Power BI). Code layout: `docs/structure.md`.
 Run with `bun dev` (app on :3300, API on :3301), check with `bun run typecheck` and `bun run test`;
@@ -51,20 +51,26 @@ executable (the app, the headless browser's scripts and the template's pictures 
   `server/analysis/xlsx.ts`).
 - Library (`src/routes/library.tsx`, `server/library/`): models and reports are added by their Power BI link and read
   into rows (a model's tables, columns, measures, relationships; a report's pages, visuals, fields, properties,
-  filters, bookmarks); "Refresh" reads them again. Embed-only reports (`kind: library`, `detail: embed` when the definition cannot be read: pages, visuals, fields, filters and slicer selections from the embed) are distinguished from .pbix
-  reports (`kind: pbix`). A model in use cannot be deleted. Resources are SharePoint / OneDrive documents by link,
+  filters, bookmarks); "Refresh" reads them again. Embed-only reports (`kind: library`, `detail: embed` when the definition cannot be read: pages, visuals, fields, filters and slicer selections from the embed) are distinguished from Builder
+  reports (`kind: pbix`, folders). A model in use cannot be deleted. Resources are SharePoint / OneDrive documents by link,
   converted to markdown (`server/library/markdown.ts`), one document = one row; a folder's link adds its
   direct children (no .aspx pages); descriptions are written by people. The AI reads documents a bounded piece at a
   time (`server/library/passages.ts`): `search_documents` (keywords → best passages, 8 000 characters at most) and
   `read_document` (parts of ~6 000 characters, outline first), never their markdown through SQL; the ones chosen in the
   chat header (or a messenger's) are announced with their sections. A tool result is cut at 30 000 characters. JSON
   export: `/api/library/export`, each table alone as JSON or CSV: `/api/db/<table>/export.json|csv`.
-- Builder: the user drops a .pbix (live-connected: the Build permission is enough); it is imported into their My
-  workspace (`server/pbi/pbix.ts`) and becomes rows; a change to the rows is pushed back to Power BI (`elements/report.ts`,
-  status polled, the embed reloads). The embed has an Edit mode (Power BI authoring): a save there reads the rows again.
-  The .pbix downloaded is the dropped file with the current definition. PBIR-Legacy is read as PBIR and written back
-  (`server/pbi/legacy.ts`). The visual schema is complete: conditional formatting, series colors, bookmarks, text boxes,
-  shapes, buttons, layers, report measures; the model is never changed. Checks: `rows.ts`, `sql-report.ts`, `legacy.ts`, `pbix.ts`.
+- Builder (`server/folders/`, `src/tools/folder/`): a report is a folder of PBIR files — a `.Report` folder of the user's
+  computer (Power BI project; the browser holds the read / write access in IndexedDB, `src/features/folder/`, and the
+  server reads and writes it through the screen's `folder.*` actions), or one made on the server by an assistant
+  (`.local/folders/<id>/`; "Save to my computer" moves it). Report rows: `kind: pbix`, `folder`, `folder_place`; no
+  structure rows. The AI works with `report_outline` → `read_report_files` (a pointer for a part) → `write_report_files`
+  (whole JSON or JSON patches, checked first: JSON, fields against the model, names, pageOrder, layout; undoable) or
+  `add_report_visuals` (visual.json from a short spec), then `preview_report`. A snapshot per report reads only the
+  changed files. The preview is a copy in My workspace imported from the files when their hash changed (one import at
+  a time; the screen watches the folder every 3 s, so Power BI Desktop's or an editor's changes show too); Edit mode's
+  save is written back into the folder; the .pbix is made from the files (their own theme kept, with the service's
+  model id). The old format (report.json) is converted to PBIR on request; old .pbix rows become server folders at start.
+  Checks: `folders.test.ts`, `rows.ts`, `legacy.ts`, `pbix.ts`.
 - Trainer: the embedded report's view is rows (`report_state`, `server/trainer/view.ts`); a hierarchy slicer takes a tree;
   `get_visual_data` falls back to DAX when Power BI refuses the export. Figures are checked with DAX.
 - Data Scientist: an analysis has sources (models, or uploaded files as `raw_<id>` tables), tables (group / value
@@ -95,6 +101,6 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - Verify changes before saying they work: `scripts/checks/agent.ts <screen> '<scope>' '<message>' ['<answer>'…]` runs
   agent turns from the command line (`HUB_PROVIDER` / `HUB_MODEL` to try another provider; `HUB_DB` for a throwaway
   database), `maia-mock.ts` checks the TrustLayer format, `flow-v3.ts` drives the UI in a headless browser against
-  `bun dev` (screenshots in `.local/`), `rows.ts` / `sql-report.ts` / `slides.ts` / `teams-mock.ts` check the engines,
+  `bun dev` (screenshots in `.local/`), `rows.ts` / `slides.ts` / `teams-mock.ts` check the engines,
   `bun run test` runs the unit tests (each file in its own process). `bun --watch` restarts the server when a server
   file changes: do not edit server files while a check runs.

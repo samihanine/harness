@@ -145,20 +145,32 @@ export async function pbixSummary(data: Uint8Array) {
   return { ...info, pageList: pages };
 }
 
-/**
- * A new empty report (one blank page) live-connected to a semantic model, as a .pbix: the starting point of a report
- * made from scratch (a chart answered in a chat). Not tied to a model's service id: Power BI resolves it from the dataset id.
- */
-export async function blankPbix(datasetId: string): Promise<Uint8Array> {
+/** A .pbix without its report: the package and the live connection to the model (the report's files are put in it). */
+function shellZip(datasetId: string) {
   const zip = new JSZip();
-  const page = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
-  const schema = (kind: string, version: string) => `https://developer.microsoft.com/json-schemas/fabric/item/report/definition/${kind}/${version}/schema.json`;
   zip.file("Version", toUtf16("1.32"));
   zip.file("[Content_Types].xml", `﻿<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="json" ContentType="" /><Override PartName="/Version" ContentType="" /><Override PartName="/Settings" ContentType="application/json" /><Override PartName="/Metadata" ContentType="application/json" /><Override PartName="/Connections" ContentType="" /></Types>`);
   zip.file("Settings", toUtf16(JSON.stringify({ Version: 4, ReportSettings: { ShowHiddenFields: true }, QueriesSettings: { TypeDetectionEnabled: true, RelationshipImportEnabled: true, Version: "2.150.405.0" } })));
   zip.file("Metadata", toUtf16(JSON.stringify({ Version: 5, AutoCreatedRelationships: [], CreatedFrom: "Cloud", CreatedFromRelease: "2026.11" })));
   zip.file("Connections", JSON.stringify({ Version: 2, Connections: [{ Name: "EntityDataSource", ConnectionString: `Data Source=pbiazure://api.powerbi.com;Initial Catalog=${datasetId};Identity Provider="https://login.microsoftonline.com/common, https://analysis.windows.net/powerbi/api, 7f67af8a-fedc-4b08-8b4e-37c4d127b6cf";Integrated Security=ClaimsToken`, ConnectionType: "pbiServiceLive", PbiModelVirtualServerName: "sobe_wowvirtualserver", PbiModelDatabaseName: datasetId }] }));
+  return zip;
+}
+
+/** A report folder's files (PBIR or the old report.json, and its StaticResources) as a .pbix live-connected to the model, its own theme kept. */
+export async function folderPbix(parts: Part[], datasetId: string): Promise<Uint8Array> {
+  return withDefinition(await shellZip(datasetId).generateAsync({ type: "uint8array", compression: "DEFLATE" }), parts, { theme: false });
+}
+
+/**
+ * A new empty report (one blank page) live-connected to a semantic model, as a .pbix: the starting point of a report
+ * made from scratch (a chart answered in a chat). Not tied to a model's service id: Power BI resolves it from the dataset id.
+ */
+export async function blankPbix(datasetId: string): Promise<Uint8Array> {
+  const zip = shellZip(datasetId);
+  const page = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
+  const schema = (kind: string, version: string) => `https://developer.microsoft.com/json-schemas/fabric/item/report/definition/${kind}/${version}/schema.json`;
   zip.file("Report/definition/version.json", JSON.stringify({ $schema: schema("versionMetadata", "1.0.0"), version: "2.0.0" }));
+
   zip.file("Report/definition/report.json", JSON.stringify({ $schema: schema("report", "3.4.0"), themeCollection: { baseTheme: { name: "CY24SU10", reportVersionAtImport: { visual: "1.8.95", report: "2.0.95", page: "1.3.95" }, type: "SharedResources" } }, resourcePackages: [{ name: "SharedResources", type: "SharedResources", items: [{ name: "CY24SU10", path: "BaseThemes/CY24SU10.json", type: "BaseTheme" }] }], settings: { useStylableVisualContainerHeader: true, defaultDrillFilterOtherVisuals: true } }));
   zip.file("Report/StaticResources/SharedResources/BaseThemes/CY24SU10.json", JSON.stringify(baseTheme));
   zip.file("Report/definition/pages/pages.json", JSON.stringify({ $schema: schema("pagesMetadata", "1.1.0"), pageOrder: [page], activePageName: page }));
@@ -170,8 +182,8 @@ export async function blankPbix(datasetId: string): Promise<Uint8Array> {
  * Imports a .pbix into My workspace under a name of its own (replaced when imported again): the report the app
  * embeds and the Builder changes. Returns its id and its model's.
  */
-export async function importPbix(file: Uint8Array, name: string): Promise<Ref & { datasetId?: string; datasetGroupId?: string }> {
-  const data = await themedPbix(file);
+export async function importPbix(file: Uint8Array, name: string, o: { theme?: boolean } = {}): Promise<Ref & { datasetId?: string; datasetGroupId?: string }> {
+  const data = o.theme === false ? file : await themedPbix(file);
   const form = new FormData();
   form.append("file", new Blob([data as unknown as BlobPart]), `${name}.pbix`);
   const r = await request("powerbi", `/imports?datasetDisplayName=${encodeURIComponent(`${name}.pbix`)}&nameConflict=CreateOrOverwrite&skipReport=false`, { method: "POST", body: form });
@@ -243,6 +255,9 @@ const connectionsOf = async (zip: JSZip) => {
   return file ? (JSON.parse((await file.async("string")).replace(/^\uFEFF/, "")) as { Connections?: { ConnectionType?: string; PbiServiceModelId?: number | null }[] }) : undefined;
 };
 
+/** The service's id of each model (by its dataset id) once known: a model's id never changes, it is asked once. */
+const serviceModelIds = new Map<string, number>();
+
 /**
  * A report made from scratch (blankPbix) is live-connected to its model without the service's id for that model, which
  * Power BI Desktop requires ("Invalid connection properties", the file cannot be opened). The service knows it: the
@@ -256,6 +271,12 @@ export async function withServiceModelId(data: Uint8Array, copy: Ref, waits = [0
   const connections = await connectionsOf(zip);
   const live = connections?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive");
   if (!connections || !live || typeof live.PbiServiceModelId === "number") return data;
+  const known = serviceModelIds.get(String((live as { PbiModelDatabaseName?: string }).PbiModelDatabaseName));
+  if (known !== undefined) {
+    live.PbiServiceModelId = known;
+    zip.file("Connections", JSON.stringify(connections));
+    return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+  }
   // A report just imported is not always exportable at once (or exported without the id yet): asked a few times.
   let id: number | null | undefined;
   for (const wait of waits) {
@@ -268,6 +289,7 @@ export async function withServiceModelId(data: Uint8Array, copy: Ref, waits = [0
     if (typeof id === "number") break;
   }
   if (typeof id !== "number") return data;
+  serviceModelIds.set(String((live as { PbiModelDatabaseName?: string }).PbiModelDatabaseName), id);
   live.PbiServiceModelId = id;
   zip.file("Connections", JSON.stringify(connections));
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
@@ -281,7 +303,7 @@ export async function opensInDesktop(data: Uint8Array) {
   return !live || typeof live.PbiServiceModelId === "number";
 }
 
-export async function withDefinition(original: Uint8Array, parts: Part[]): Promise<Uint8Array> {
+export async function withDefinition(original: Uint8Array, parts: Part[], o: { theme?: boolean } = {}): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(original);
   const report = parts.find((p) => p.path === "report.json");
   const remove = (prefix: string) => Object.keys(zip.files).filter((f) => f === prefix || f.startsWith(`${prefix}/`)).forEach((f) => zip.remove(f));
@@ -295,7 +317,7 @@ export async function withDefinition(original: Uint8Array, parts: Part[]): Promi
   }
   for (const p of parts.filter((x) => x.path.startsWith("StaticResources/"))) zip.file(`Report/${p.path}`, Buffer.from(p.payload, "base64"));
   zip.remove("SecurityBindings");
-  await applyTheme(zip);
+  if (o.theme !== false) await applyTheme(zip);
   const types = zip.file("[Content_Types].xml");
   if (types) {
     let xml = (await types.async("string")).replace(/<Override PartName="\/SecurityBindings"[^>]*\/>/, "");

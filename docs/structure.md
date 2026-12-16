@@ -10,9 +10,11 @@ server/                 the Bun server (API, AI, Microsoft, SharePoint)
                         sql.ts (the assistant's SQL: per-user views, writable scope, change log, checks, undo),
                         layouts.ts (the built-in slide layouts as rows)
   routes/db.ts          the Library's grids: read and change any table as the user, through sql.ts
-  elements/             each kind of row's hooks on change: report (push to Power BI), presentation, analysis, library
-  library/              add and refresh by link: datasets (model as rows), reports (PBIR as rows), builder (.pbix
-                        reports), resources (SharePoint documents as markdown: markdown.ts)
+  elements/             each kind of row's hooks on change: report (read only rows), presentation, analysis, library
+  folders/              Builder reports as folders of PBIR files: store.ts (the user's folder through the screen, or
+                        the server's; snapshots), outline.ts (outline, patches, checks), report.ts (preview, .pbix, pull)
+  library/              add and refresh by link: datasets (model as rows), reports (PBIR as rows), resources
+                        (SharePoint documents as markdown: markdown.ts)
   ms/                   device-code sign-in (auth.ts, tokens per user), Power BI / Fabric / Graph REST (api.ts)
   pbi/                  DAX with limits, model reading, definitions (TMDL, PBIR, PBIR-Legacy as PBIR: legacy.ts),
                         PBIR ⇄ rows (rows.ts), .pbix (pbix.ts), visual specs, layout, catalog, resolve
@@ -31,9 +33,11 @@ shared/                 types and formats used by both sides (chat events, slide
 src/
   routes/               one file per screen (library.tsx: the tables in grids)
   components/           Workspace, ChatPanel (resources menu), DataGrid, pickers, screen icons, shadcn ui/
-  features/             screen parts: powerbi (embed), views (model, report structure, DAX), presenter, mascot
+  features/             screen parts: powerbi (embed), folder (the user's report folders, Files tab), views (model,
+                        report structure, DAX), presenter, mascot
   tools/                every tool of the AI, one file per tool (run on the server): db/ (sql, describe_tables,
-                        undo, create_report), browser/ (actions on the embedded report), powerbi, presenter,
+                        undo, create_report), folder/ (the Builder's report files), browser/ (actions on the embedded
+                        report), powerbi, presenter,
                         analysis, teams
   prompts/              every prompt
   skills/               the assistant's use cases (one markdown file each), put in the Teams system prompt

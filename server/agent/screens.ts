@@ -17,6 +17,7 @@ import { getSlideScreenshot, readPowerPoint } from "@/tools/presenter/presenter"
 import { getTableData, importFile } from "@/tools/analysis/analysis";
 import { TEAMS_TOOLS, sendGif, sendReportPicture } from "@/tools/teams/teams";
 import { attachDocument, importMessageFile } from "@/tools/teams/documents";
+import { FOLDER_TOOLS } from "@/tools/folder/report-files";
 import { TRAINER } from "@/prompts/trainer";
 import { BUILDER } from "@/prompts/builder";
 import { SCIENTIST } from "@/prompts/scientist";
@@ -54,9 +55,10 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
   },
   builder: {
     system: () => BUILDER,
+    // The report is its folder's files (the folder tools); the library's reports are read as rows (references).
     tables: [...MODEL_TABLES, ...REPORT_TABLES, "visual_role", "format_catalog", "resource"],
-    tools: (t) => [...read, undo, getPageScreenshot, getVisualData, ...(t.item ? [] : [createReport])],
-    // Only the user's Builder report on screen (a library report is read only: its checks refuse it).
+    tools: (t) => [...read, ...FOLDER_TOOLS, ...(t.item ? [] : [createReport])],
+    // Only the user's Builder report on screen (its folder; a library report is read only).
     writable: (t) => (t.item?.kind === "report" && row("SELECT 1 FROM report WHERE id = ? AND kind = 'pbix' AND owner_id = ?", t.item.id, t.userId) ? [{ kind: "report", id: t.item.id }] : []),
   },
   scientist: {
@@ -85,7 +87,7 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
         sql, describeTables, searchDocuments, readDocument, ...(caps.dax ? [runDax, getVisualData] : []), ...TEAMS_TOOLS.filter((x) => x !== sendGif || caps.gif),
         ...(documents ? [importMessageFile, attachDocument, undo] : []),
         ...(caps.excel ? [getTableData] : []), ...(caps.powerpoint ? [getSlideScreenshot, readPowerPoint] : []),
-        ...(caps.powerbi ? [createReport, sendReportPicture] : []), ...(!caps.powerbi || caps.powerpoint ? [getPageScreenshot] : []),
+        ...(caps.powerbi ? [createReport, sendReportPicture, ...FOLDER_TOOLS] : []), ...(!caps.powerbi || caps.powerpoint ? [getPageScreenshot] : []),
       ];
     },
     writable: (t) => {
