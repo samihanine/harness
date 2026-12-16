@@ -481,7 +481,7 @@ export async function embeddedStructure(ref: Ref) {
     const filterOf = (f: any) => {
       const targets = Array.isArray(f.target) ? f.target : [f.target];
       const what = f.values?.length ? `${f.operator ?? "In"} ${JSON.stringify(f.values).slice(0, 300)}` : f.conditions?.length ? f.conditions.map((c: any) => `${c.operator} ${JSON.stringify(c.value ?? "")}`).join(` ${f.logicalOperator ?? "And"} `) : f.hierarchyData ? "hierarchy selection" : f.operator === "All" || !f.values ? "all" : "";
-      return { field: targets.map(field).join(" > "), type: f.filterType === 1 ? "basic" : f.filterType === 0 ? "advanced" : f.filterType === 9 ? "hierarchy" : f.filterType === 5 ? "topN" : String(f.filterType ?? ""), ...(what ? { selection: what } : {}) };
+      return { field: targets.map(field).join(" > "), type: f.filterType === 1 ? "basic" : f.filterType === 0 ? "advanced" : f.filterType === 9 ? "hierarchy" : f.filterType === 5 ? "topN" : String(f.filterType ?? ""), ...(what ? { selection: what } : {}), model: f };
     };
     const pages = await report.getPages();
     const out: any[] = [];

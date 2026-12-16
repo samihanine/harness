@@ -26,7 +26,7 @@ export const TABLE_DOCS: Record<string, TableDoc> = {
   report: {
     group: "reports",
     table:
-      "A Power BI report. kind 'library': added by link, read only (its pages, visuals… show what it holds: use it as an example, a source of slides or data); kind 'pbix': a Builder report, its pages, visuals, fields, formats, filters, bookmarks and report measures are written to Power BI when its rows change. detail 'definition': everything is read; 'embed': only pages and visuals (no formats, no filters).",
+      "A Power BI report. kind 'library': added by link, read only (its pages, visuals… show what it holds: use it as an example, a source of slides or data); kind 'pbix': a Builder report, its pages, visuals, fields, formats, filters, bookmarks and report measures are written to Power BI when its rows change. detail 'definition': everything is read; 'embed': what its embed shows — pages, visuals with their fields, filters (a slicer's selection when read is a filter named 'slicer'), no formats, bookmarks or report measures.",
     columns: { dataset_id: "its semantic model (dataset row)", format: "PBIR, or PBIR-Legacy (old format, written back as such)", theme: "the theme's name" },
   },
   page: {

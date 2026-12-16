@@ -49,7 +49,7 @@ executable (the app, the headless browser's scripts and the template's pictures 
   `server/analysis/xlsx.ts`).
 - Library (`src/routes/library.tsx`, `server/library/`): models and reports are added by their Power BI link and read
   into rows (a model's tables, columns, measures, relationships; a report's pages, visuals, fields, properties,
-  filters, bookmarks); "Refresh" reads them again. Embed-only reports (`kind: library`) are distinguished from .pbix
+  filters, bookmarks); "Refresh" reads them again. Embed-only reports (`kind: library`, `detail: embed` when the definition cannot be read: pages, visuals, fields, filters and slicer selections from the embed) are distinguished from .pbix
   reports (`kind: pbix`). A model in use cannot be deleted. Resources are SharePoint / OneDrive documents by link,
   converted to markdown (`server/library/markdown.ts`), one document = one row read whole; a folder's link adds its
   direct children (no .aspx pages); descriptions are written by people. The AI may read every resource; the ones chosen

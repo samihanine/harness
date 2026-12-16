@@ -75,18 +75,53 @@ export async function readReport(id: number) {
   }
 }
 
-/** Rows of what an embed shows: pages, visuals with their place and fields (no format, no raw: never written back). */
-function embedRows(s: Awaited<ReturnType<typeof embeddedStructure>>): ReportRows {
+/** A filter as the embed gives it (powerbi-client's model, and its description). */
+type EmbedFilter = { field: string; type: string; selection?: string; model?: any };
+
+const COMPARE: Record<string, string> = { Is: "=", IsNot: "<>", LessThan: "<", LessThanOrEqual: "<=", GreaterThan: ">", GreaterThanOrEqual: ">=", Contains: "contains", DoesNotContain: "not contains", StartsWith: "starts with", IsBlank: "is blank", IsNotBlank: "is not blank" };
+const UNITS = ["days", "weeks", "calendar weeks", "months", "calendar months", "years", "calendar years", "minutes", "hours"];
+
+/** A filter of the embed as columns of `filter` (operator and values as for a definition's filters; else "custom"). */
+function embedFilterRow(f: EmbedFilter, field: (f: string) => string, at: { page_name?: string; visual_name?: string }, name: string | null = null): ReportRows["filters"][number] {
+  const m = f.model ?? {};
+  const row = (operator: string, values: unknown[]) => ({ ...at, name: name ?? m.displaySettings?.displayName ?? null, field: field(f.field), operator, values: JSON.stringify(values), hidden: !!m.displaySettings?.isHiddenInViewMode, locked: !!m.displaySettings?.isLockedInViewMode, single: m.requireSingleSelection ?? null, raw: m ? JSON.stringify(m) : null });
+  // Basic: In / NotIn / All.
+  if (m.filterType === 1) return m.operator === "All" || !m.values?.length ? row("in", []) : row(m.operator === "NotIn" ? "not in" : "in", m.values);
+  // Advanced: one condition, or a range of two.
+  if (m.filterType === 0 && Array.isArray(m.conditions)) {
+    const c = m.conditions.map((x: any) => ({ op: COMPARE[x.operator], value: x.value }));
+    if (c.length === 1 && c[0].op) return row(c[0].op, c[0].op.startsWith("is ") ? [] : [c[0].value]);
+    if (c.length === 2 && m.logicalOperator === "And" && c[0].op === ">=" && c[1].op === "<=") return row("between", [c[0].value, c[1].value]);
+  }
+  // Top N.
+  if (m.filterType === 5 && m.itemCount) return row(m.operator === "Bottom" ? "bottom" : "top", [m.itemCount, m.orderBy ? field(`${m.orderBy.table}[${m.orderBy.measure ?? m.orderBy.column}]`) : null]);
+  // Relative date / time.
+  if ((m.filterType === 4 || m.filterType === 7) && m.timeUnitsCount) return row("relative", [["last", "this", "next"][m.operator] ?? "last", m.timeUnitsCount, UNITS[m.timeUnitType] ?? m.timeUnitType]);
+  return row("custom", [f.selection ?? f.type]);
+}
+
+/**
+ * Rows of what an embed shows (view rights are enough): pages with their size and filters, visuals with their place,
+ * title, fields by role and filters, slicers with their selection (a filter named "slicer"), the report's filters.
+ * No formatting and no raw definition: an embedded report is never written back.
+ */
+export function embedRows(s: Awaited<ReturnType<typeof embeddedStructure>>): ReportRows {
   const out: ReportRows = { pages: [], visuals: [], fields: [], properties: [], pageProperties: [], filters: [], bookmarks: [], measures: [], parts: [] };
   // "Table[Column]" from the embed → 'Table'[Column] as everywhere else.
   const field = (f: string) => f.replace(/^(\w+\()?([^[(]+)\[/, (_m, agg, t) => `${agg ?? ""}'${t}'[`);
   s.pages.forEach((p: any, position: number) => {
     out.pages.push({ name: p.name, display_name: p.displayName, position, width: p.size?.width ?? 1280, height: p.size?.height ?? 720, hidden: !!p.hidden, display_option: null, page_type: null, raw: null });
-    for (const v of p.visuals) {
-      out.visuals.push({ page_name: p.name, name: v.name, type: v.type, title: v.title ?? null, x: v.position.x, y: v.position.y, z: 0, width: v.position.width, height: v.position.height, tab_order: null, hidden: !!v.hidden, group_name: null, sort: null, text: null, raw: null });
+    for (const f of (p.filters ?? []) as EmbedFilter[]) out.filters.push(embedFilterRow(f, field, { page_name: p.name }));
+    (p.visuals as any[]).forEach((v, z) => {
+      out.visuals.push({ page_name: p.name, name: v.name, type: v.type, title: v.title ?? null, x: v.position.x, y: v.position.y, z, width: v.position.width, height: v.position.height, tab_order: null, hidden: !!v.hidden, group_name: null, sort: null, text: null, raw: null });
       for (const [role, list] of Object.entries<string[]>(v.fields ?? {})) list.forEach((f, i) => out.fields.push({ visual_name: v.name, role, position: i, field: field(f), display_name: null, active: null, raw: null }));
-    }
+      // A slicer without the authoring SDK's roles still names what it slices.
+      if (!v.fields && v.slicerOn?.length) (v.slicerOn as string[]).forEach((f, i) => out.fields.push({ visual_name: v.name, role: "Values", position: i, field: field(f), display_name: null, active: null, raw: null }));
+      for (const f of (v.filters ?? []) as EmbedFilter[]) out.filters.push(embedFilterRow(f, field, { page_name: p.name, visual_name: v.name }));
+      for (const f of (v.selected ?? []) as EmbedFilter[]) out.filters.push(embedFilterRow(f, field, { page_name: p.name, visual_name: v.name }, "slicer"));
+    });
   });
+  for (const f of (s.reportFilters ?? []) as EmbedFilter[]) out.filters.push(embedFilterRow(f, field, {}));
   return out;
 }
 
