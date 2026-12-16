@@ -69,6 +69,9 @@ executable (the app, the headless browser's scripts and the template's pictures 
   is markdown per slide (`# Title`, body, `![](…)`, `**value** label` items); several Power BI views per slide
   (`slide_visual`, each with its page, visual, position and filters in `slide_visual_filter`). The same HTML draws the app,
   the AI's pictures and the PDF; the PowerPoint is native and editable (pptxgenjs). Check: `scripts/checks/slides.ts`.
+- Framed Power BI (`src/routes/iframe.powerbi.tsx`): `/iframe/powerbi?report=…&page=…[&x&y&w&h]` shows one page of a
+  library report (row id or Power BI id; page name or display name) with nothing around it; x, y, w, h (page pixels)
+  cut a rectangle scaled to the frame, else the whole page; not found: a grey 400×200 box.
 - Messager (`server/teams/`): Teams assistants as rows (`messenger`, `messenger_chat`), each watching its chat every 4 s,
   answering or NO_REPLY, reading only, with chosen documents and models. Check: `scripts/checks/teams-mock.ts`.
 - Conversations: the item and the conversation are in the address (`?item=…&c=…`, `src/lib/params.ts`); each runs on its

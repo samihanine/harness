@@ -45,6 +45,8 @@ function Layout() {
   const primary = settings?.general.primaryColor ?? "#b39251";
   const style = { "--primary": primary, "--color-primary": primary, "--ring": primary, "--color-ring": primary, "--primary-foreground": readableOn(primary), "--color-primary-foreground": readableOn(primary) } as React.CSSProperties;
   const shown = SCREENS.filter((s) => settings?.general.screens[s] !== false);
+  // Pages made to be framed elsewhere (/iframe/…): nothing of the app around them.
+  if (path.startsWith("/iframe/")) return <Outlet />;
   return (
     <TooltipProvider delayDuration={300}>
       <div style={style} className="h-screen bg-app p-2.5 sm:p-3">

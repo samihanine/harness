@@ -17,6 +17,7 @@ import { Route as ScientistRouteImport } from './routes/scientist'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as TeamsRouteImport } from './routes/teams'
 import { Route as TrainerRouteImport } from './routes/trainer'
+import { Route as IframePowerbiRouteImport } from './routes/iframe.powerbi'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -58,6 +59,11 @@ const TrainerRoute = TrainerRouteImport.update({
   path: '/trainer',
   getParentRoute: () => rootRouteImport,
 } as any)
+const IframePowerbiRoute = IframePowerbiRouteImport.update({
+  id: '/iframe/powerbi',
+  path: '/iframe/powerbi',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -68,6 +74,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/teams': typeof TeamsRoute
   '/trainer': typeof TrainerRoute
+  '/iframe/powerbi': typeof IframePowerbiRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -78,6 +85,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/teams': typeof TeamsRoute
   '/trainer': typeof TrainerRoute
+  '/iframe/powerbi': typeof IframePowerbiRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -89,6 +97,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/teams': typeof TeamsRoute
   '/trainer': typeof TrainerRoute
+  '/iframe/powerbi': typeof IframePowerbiRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -101,6 +110,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/teams'
     | '/trainer'
+    | '/iframe/powerbi'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -111,6 +121,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/teams'
     | '/trainer'
+    | '/iframe/powerbi'
   id:
     | '__root__'
     | '/'
@@ -121,6 +132,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/teams'
     | '/trainer'
+    | '/iframe/powerbi'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -132,6 +144,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   TeamsRoute: typeof TeamsRoute
   TrainerRoute: typeof TrainerRoute
+  IframePowerbiRoute: typeof IframePowerbiRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -192,6 +205,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TrainerRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/iframe/powerbi': {
+      id: '/iframe/powerbi'
+      path: '/iframe/powerbi'
+      fullPath: '/iframe/powerbi'
+      preLoaderRoute: typeof IframePowerbiRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -204,6 +224,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   TeamsRoute: TeamsRoute,
   TrainerRoute: TrainerRoute,
+  IframePowerbiRoute: IframePowerbiRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
