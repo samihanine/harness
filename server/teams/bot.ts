@@ -9,7 +9,8 @@
  */
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { ChatEvent } from "@shared/types";
+import type { ChatEvent, FileRef } from "@shared/types";
+import { saveFile } from "../files";
 import { DEFAULT_MESSENGER, type MessengerConfig } from "@shared/messenger";
 import { z } from "zod";
 import { markdownHtml } from "./html";
@@ -36,7 +37,9 @@ type State = { chats: Record<string, ChatState>; sent: string[]; log: TeamsLog[]
 /** Microsoft not answering in time or throttling: worth sending again. */
 const transient = (e: unknown) => !!(e as { transient?: boolean })?.transient || /did not answer|aborted|timed out|throttl|\b(429|502|503|504)\b/i.test(e instanceof Error ? e.message : String(e));
 /** An answer that says a file comes with it. */
-const CLAIMS_FILE = /pi[eè]ces?[- ]jointes?|ci-joints?|\ben pj\b|\battached\b|\battachment\b|\bvoici (le|la|ton|votre) (fichier|pbix|rapport|classeur|présentation|pptx|excel)/i;
+/** Pictures of the new messages given to the assistant at most. */
+const MAX_PICTURES = 4;
+const CLAIMS_FILE = /pi[eè]ces?[- ]jointes?|ci-joints?|\ben pj\b|\battached\b|\battachment\b|\bvoici (le|la|ton|votre) (fichier|pbix|rapport|classeur|présentation|pptx|excel)|\b(le|ce|votre|ton) (powerpoint|fichier|classeur|pbix|pptx)\b[^.\n]{0,40}\b(contient|est prêt|comprend)|\b(the|this|your) (powerpoint|file|workbook|deck)\b[^.\n]{0,40}\b(contains|is ready)/i;
 const sameAttachment = (a: AttachmentRequest, b: AttachmentRequest) => a.kind === b.kind && a.id === b.id;
 
 const FILE = join(DATA_DIR, "teams.json");
@@ -367,7 +370,15 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
       if (!attachments.some((x) => sameAttachment(x, a))) attachments.push(a);
     } else if (e.type === "error") entry.error = e.error;
   };
-  const ask = (text: string) => runChat({ conversationId: `teams:${id}:${chatId}`, screen: "teams", message: text, scope: { item: { kind: "messenger", id: Number(id) }, teams: { messengerId: Number(id), chat: chatLabel, chatId }, inspirations, resources: config.resourceIds } }, emit, new AbortController().signal);
+  // The pictures pasted in the new messages (screenshots…): given with the message, as a picture in the app's chat is.
+  const pictures: FileRef[] = [];
+  for (const m of fresh) {
+    const got = pictures.length < MAX_PICTURES ? await api.pictures(chatId, m).catch(() => []) : [];
+    for (const [i, p] of got.entries()) if (pictures.length < MAX_PICTURES) pictures.push(await saveFile(Buffer.from(p.data, "base64"), `teams-${m.id}-${i + 1}.${p.mediaType.split("/")[1]?.replace("jpeg", "jpg") ?? "png"}`, p.mediaType));
+  }
+  let given = false;
+  const picturesOnce = () => (given || !pictures.length ? undefined : ((given = true), pictures));
+  const ask = (text: string) => runChat({ conversationId: `teams:${id}:${chatId}`, screen: "teams", message: text, files: picturesOnce(), scope: { item: { kind: "messenger", id: Number(id) }, teams: { messengerId: Number(id), chat: chatLabel, chatId }, inspirations, resources: config.resourceIds } }, emit, new AbortController().signal);
   let delivered = false;
   try {
     await ask(message);

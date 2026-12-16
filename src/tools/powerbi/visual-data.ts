@@ -42,10 +42,15 @@ export function visualQuery(reportId: number, visualId: number, extra: FilterRow
   const filters = [...rows<FilterRow>("SELECT field, operator, \"values\" FROM filter WHERE report_id = ? AND ((page_id IS NULL AND visual_id IS NULL) OR (page_id = ? AND visual_id IS NULL) OR visual_id = ?)", reportId, v.page_id, visualId), ...extra];
   const groups: string[] = [];
   const values: string[] = [];
+  // A measure is often written 'Table'[Measure], like a column: told apart by the model's and the report's measures.
+  const datasetId = row<{ dataset_id: number | null }>("SELECT dataset_id FROM report WHERE id = ?", reportId)?.dataset_id;
+  const measureNames = new Set([...measures.map((m) => m.name), ...(datasetId ? rows<{ name: string }>("SELECT name FROM measure WHERE dataset_id = ?", datasetId).map((m) => m.name) : [])].map((n) => n.toLowerCase()));
+  const nameOf = (field: string) => field.match(/\[([^\]]+)\]$/)?.[1] ?? "";
   fields.forEach((f, i) => {
     const agg = f.field.match(/^(\w+)\((.+)\)$/);
     if (agg) values.push(`"${f.field.replace(/"/g, "'")}", ${AGG[agg[1].toLowerCase()] ?? "SUM"}(${agg[2]})`);
     else if (/^\[[^\]]+\]$/.test(f.field)) values.push(`"${f.field.slice(1, -1).replace(/"/g, "'")}", ${f.field}`);
+    else if (COLUMN.test(f.field) && measureNames.has(nameOf(f.field).toLowerCase())) values.push(`"${nameOf(f.field).replace(/"/g, "'")}", [${nameOf(f.field)}]`);
     else if (COLUMN.test(f.field) && !groups.includes(f.field)) groups.push(f.field);
     void i;
   });

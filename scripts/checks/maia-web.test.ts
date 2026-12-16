@@ -107,6 +107,16 @@ describe("maia web wrapper", () => {
     expect(first.length).toBeLessThan(20_000);
   });
 
+  test("MAIA making a file itself is sent back to use the tools; its footer never shown", async () => {
+    const { calls, fetcher } = fakeMaia(['{"answer": "Plan proposé — 1 seule diapositive. Confirmez-vous le format PowerPoint (.pptx) ?"}', '{"tool_calls": [{"name": "run_dax", "arguments": {"query": "Q"}}]}']);
+    const r = await maiaWebChat(() => creds, () => "conv-native", fetcher).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "refais la slide" }] }], tools, model: "auto", effort: "low", signal: new AbortController().signal });
+    expect(r.stop).toBe("tool_use");
+    expect(calls.at(-1)!.body.message).toContain("own file generation");
+    const { fetcher: f2 } = fakeMaia(['{"answer": "Done.\\nYou are responsible for the generated file, use it and share it with care."}']);
+    const r2 = await maiaWebChat(() => creds, () => "conv-footer", f2).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [], model: "auto", effort: "low", signal: new AbortController().signal });
+    expect(r2.message.content).toEqual([{ type: "text", text: "Done." }]);
+  });
+
   test("a reply out of the format is asked again, then taken as text", async () => {
     const { calls, fetcher } = fakeMaia(["Sure, here it is", '{"answer": "OK"}']);
     const r = await maiaWebChat(() => creds, () => "conv-2", fetcher).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools, model: "auto", effort: "low", signal: new AbortController().signal });

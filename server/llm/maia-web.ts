@@ -185,6 +185,7 @@ export function wrapperPrompt(system: string, tools: ToolSpec[], withTools = tru
           '1. To use tools: {"tool_calls": [{"name": "<tool name>", "arguments": { ... }}]} — one or several calls, run in that order. The results come back in the next message as <tool_result name="…"> blocks; then reply again with JSON.',
           '2. When you are done: {"answer": "<your final answer to the user, in Markdown>"}',
           "The data of this application (figures, reports, models, documents) is only reachable through these tools: for any figure or fact about it, call a tool. Do NOT search the web and do not answer from general knowledge or public figures instead of calling a tool. Never invent a tool result.",
+          "Never use this chat platform's own features: no file generation of your own (PowerPoint, Word, Excel, PDF), no plan to validate before making a file, no web search. The application makes every file from its rows, with its tools; a file you generate yourself never reaches the user.",
           "Arguments must follow each tool's JSON schema exactly. You may add a short \"thought\" string next to tool_calls (not shown to the user).",
         ].join("\n")
       : 'One form only: {"answer": "<your answer to the user, in Markdown>"}',
@@ -327,6 +328,11 @@ const REMINDER = (tools: ToolSpec[]) =>
     : '(Reply with ONE JSON object only: {"answer": "..."}.)';
 const REPAIR = (tools: boolean, call = false) =>
   `Your last reply could not be read: it must be ONE valid JSON object and nothing else — ${tools ? '{"tool_calls": [{"name": "...", "arguments": {...}}]} or ' : ""}{"answer": "..."}.${call ? " Your tool call is not valid JSON: count the brackets — each call is {\"name\": …, \"arguments\": {…}}, closed by its own }, then ] and } for the list and the object." : ""} Send it again in that format.`;
+/** A reply of MAIA's own file generation (its plan to validate, its file): never seen by the app nor sent to the user. */
+const NATIVE_FILE = /responsible for the generated file|un seul fichier par demande|one (single )?file per request|confirmez-vous le format (powerpoint|word|excel|pdf)|confirm the (powerpoint|word|excel|pdf) format/i;
+const NATIVE_FIX = (tools: ToolSpec[]) =>
+  `That reply used the chat platform's own file generation: the application cannot see that file and it never reaches the user. Do the work with the application's tools instead (${tools.map((t) => t.name).join(", ")}): reply with ONE JSON object, {"tool_calls": [...]} or {"answer": "..."}.`;
+const FOOTER = /\n*You are responsible for the generated file[^\n]*/gi;
 /** A reply that was meant as a tool call (whatever is wrong with its JSON). */
 const looksLikeCall = (text: string) => /"tool_calls?"\s*:/.test(text);
 const UNREADABLE_CALL = "I could not run the next step: my request to the tools was not valid JSON, twice. Ask me again to continue.";
@@ -400,8 +406,14 @@ export async function completeWithTools(
     a = await ask(REPAIR(req.tools.length > 0, looksLikeCall(a.text)));
     parsed = parseReply(a.text, req.tools);
   }
+  // MAIA making a file itself (its own feature, out of the app's reach): asked once to use the tools.
+  if (req.tools.length && !parsed?.calls.length && NATIVE_FILE.test(parsed?.answer ?? a.text)) {
+    a = await ask(NATIVE_FIX(req.tools));
+    parsed = parseReply(a.text, req.tools);
+  }
+  if (parsed?.answer) parsed.answer = parsed.answer.replace(FOOTER, "");
   // Still not the format: the reply is taken as the answer itself — unless it is a tool call, never shown as one.
-  if (!parsed) parsed = { answer: looksLikeCall(a.text) ? UNREADABLE_CALL : a.text.trim(), calls: [] };
+  if (!parsed) parsed = { answer: looksLikeCall(a.text) ? UNREADABLE_CALL : a.text.replace(FOOTER, "").trim(), calls: [] };
 
   const content: Block[] = [];
   const answer = parsed.answer?.trim();

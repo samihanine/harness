@@ -93,7 +93,7 @@ function PowerBiFrame() {
           type: "report", id: ref.id, embedUrl: embedUrl(ref), accessToken: await embedToken(), tokenType: pbi.models.TokenType.Aad,
           permissions: pbi.models.Permissions.Read, viewMode: pbi.models.ViewMode.View, pageName: found.page.name,
           // At the page's real size: the part shown is then cut and scaled here, and Power BI lays nothing out again.
-          settings: { panes: { filters: { visible: false }, pageNavigation: { visible: false } }, background: pbi.models.BackgroundType.Transparent, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.ActualSize } },
+          settings: { panes: { filters: { visible: false }, pageNavigation: { visible: false } }, background: pbi.models.BackgroundType.Default, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.ActualSize } },
         } as never) as Report;
         r.on("loaded", async () => {
           const page = (await r.getPages().catch(() => [])).find((p) => p.name === found.page.name);

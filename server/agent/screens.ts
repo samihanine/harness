@@ -82,7 +82,7 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
       const caps = t.capabilities ?? ({} as MessengerCapabilities);
       const documents = caps.excel || caps.powerpoint || caps.powerbi;
       return [
-        sql, describeTables, searchDocuments, readDocument, ...(caps.dax ? [runDax] : []), ...TEAMS_TOOLS.filter((x) => x !== sendGif || caps.gif),
+        sql, describeTables, searchDocuments, readDocument, ...(caps.dax ? [runDax, getVisualData] : []), ...TEAMS_TOOLS.filter((x) => x !== sendGif || caps.gif),
         ...(documents ? [importMessageFile, attachDocument, undo] : []),
         ...(caps.excel ? [getTableData] : []), ...(caps.powerpoint ? [getSlideScreenshot, readPowerPoint] : []),
         ...(caps.powerbi ? [createReport, sendReportPicture] : []), ...(!caps.powerbi || caps.powerpoint ? [getPageScreenshot] : []),

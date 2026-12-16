@@ -77,7 +77,7 @@ export function useEmbed(ref: Ref | undefined, reloadKey = 0, mode: "view" | "ed
           tokenType: pbi.models.TokenType.Aad,
           permissions: edit ? pbi.models.Permissions.All : pbi.models.Permissions.Read,
           viewMode: edit ? pbi.models.ViewMode.Edit : pbi.models.ViewMode.View,
-          settings: { panes: { filters: { visible: true, expanded: false }, pageNavigation: { visible: true } }, background: pbi.models.BackgroundType.Transparent, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.FitToWidth } },
+          settings: { panes: { filters: { visible: true, expanded: false }, pageNavigation: { visible: true } }, background: pbi.models.BackgroundType.Default, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.FitToWidth } },
         }) as Report;
         let first = true;
         r.on("loaded", async () => {

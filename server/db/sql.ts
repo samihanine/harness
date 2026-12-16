@@ -251,6 +251,14 @@ function collect(conn: Database): Change[] {
   return out;
 }
 
+/** A statement with the column `values` quoted where it is a name (t.values, or followed by , FROM ) = LIKE IN IS AS), strings left as they are. */
+export function quoteValues(sql: string) {
+  return sql
+    .split(/('(?:[^']|'')*')/)
+    .map((part, i) => (i % 2 ? part : part.replace(/(\b\w+)\.values\b/gi, '$1."values"').replace(/(^|[\s,(])values(?=\s*(?:,|\)|$|=|<>|\bFROM\b|\bLIKE\b|\bIN\b|\bIS\b|\bAS\b|\bNOT\b))/gi, '$1"values"')))
+    .join("");
+}
+
 /**
  * Runs statements in one transaction as a user: reads return their rows; writes are checked (scope, then each
  * element's checks) and kept, then the elements' effects run (a failure undoes the batch).
@@ -274,7 +282,14 @@ export async function runSql(statements: string[], o: SqlOptions): Promise<SqlRe
       try {
         stmt = conn.query(s);
       } catch (e) {
-        throw Object.assign(new Error(`${(e as Error).message} — in: ${s.slice(0, 300)}`), { statement: s });
+        // The column "values" (filters) written bare: SQLite reads the keyword. Quoted, the statement is run as meant.
+        const quoted = /near "values": syntax error/i.test((e as Error).message) ? quoteValues(s) : s;
+        try {
+          if (quoted === s) throw e;
+          stmt = conn.query(quoted);
+        } catch {
+          throw Object.assign(new Error(`${(e as Error).message} — in: ${s.slice(0, 300)}`), { statement: s });
+        }
       }
       if (stmt.readonly) {
         const all = stmt.all() as Row[];

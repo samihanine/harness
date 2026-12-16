@@ -20,6 +20,9 @@ const presentationOf = (ctx: ToolContext, id?: number) => {
   return wanted;
 };
 
+/** How long a picture of slides waits for its Power BI views (each new filter set loads its page again). */
+const POWERBI_WAIT = 25_000;
+
 export const getSlideScreenshot = tool({
   name: "get_slide_screenshot",
   description:
@@ -45,8 +48,10 @@ export const getSlideScreenshot = tool({
     const missing = wanted.filter((s) => !all.includes(s));
     if (missing.length) throw new Error(`No visible slide ${missing.join(", ")} in presentation ${id} (slides: ${all.join(", ") || "none"}).`);
     const deck = presentationDeck(id, { slides: wanted });
-    const { pictures } = await slidePictures(deck.markdown, deck.templates);
-    return { text: `Slides ${wanted.join(", ")} of ${all.length}.`, images: pictures.map((p) => ({ mediaType: "image/png", data: base64(p) })) };
+    // The look is checked without waiting long for Power BI: views still loading are grey boxes (they are live in the app).
+    const { pictures, late } = await slidePictures(deck.markdown, deck.templates, undefined, 1280, POWERBI_WAIT);
+    const note = late ? ` ${late} Power BI view(s) still loading are drawn as grey "Power BI view" boxes: they are fine (live in the app); check their content with get_page_screenshot or get_visual_data, not by calling this again.` : "";
+    return { text: `Slides ${wanted.join(", ")} of ${all.length}.${note}`, images: pictures.map((p) => ({ mediaType: "image/png", data: base64(p) })) };
   },
 });
 

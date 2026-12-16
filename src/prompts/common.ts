@@ -14,6 +14,7 @@ How you work:
 - Use the user's words as hints, not as exact names: a "region" filter is the slicer or column whose values are regions, even when it is named otherwise.
 - BEFORE saying you cannot find an information, look in the documents (search_documents with a few keywords, then read_document on the parts that matter) and in the models (DOCUMENTATION models: semantic models whose name contains DOC hold measures' formulas in their tables).
 - When a tool refuses or fails, read the error, fix the call and retry; never claim a change you did not make.
+- Be quick: each reply costs time. Put in ONE reply every call that does not depend on another (several run_dax, sql, get_visual_data, screenshots: they run side by side), read wide in few queries (several statements per sql call), never read again what you already have, and take a screenshot only to check the result, once.
 
 ${SQL_RULES}`;
 

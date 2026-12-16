@@ -30,7 +30,9 @@ executable (the app, the headless browser's scripts and the template's pictures 
   columns; each message reminds the AI of its tools, its tables and what it may change.
 - **LLM layer** (`server/llm/`): one message format (`types.ts`) for three providers, chosen in Settings › AI:
   `maia.ts` (the group's TrustLayer v2), `anthropic.ts` (API key, streaming, adaptive thinking, prompt caching, refusal
-  fallback), `claude-code.ts` (Claude Code through the Agent SDK, its only tools the screen's, as an in-process MCP server).
+  fallback), `claude-code.ts` (Claude Code through the Agent SDK, its only tools the screen's, as an in-process MCP server),
+  `maia-web.ts` (MAIA's web chat with tool calls emulated as JSON; the tools and instructions given again at each user
+  message and every few steps, a MAIA conversation too long started again in short; MAIA's own file generation refused).
 - **Agent** (`server/agent/run.ts`): one conversation per chat, append-only, kept in the database (`conversation`,
   `message`); native tool calls, pictures in and out. The first message of a conversation always gets a clarification
   question (`ask_user`) before any change, except for the Messager. Screens' prompts, tables and tools:
@@ -71,13 +73,15 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - Presenter: the look apart from the content (`shared/slides.ts`). Layouts are rows (public or own, favorites); content
   is markdown per slide (`# Title`, body, `![](…)`, `**value** label` items); several Power BI views per slide
   (`slide_visual`, each with its page, visual, position and filters in `slide_visual_filter`). The same HTML draws the app,
-  the AI's pictures and the PDF; the PowerPoint is native and editable (pptxgenjs). Check: `scripts/checks/slides.ts`.
+  the AI's pictures and the PDF; the PowerPoint is native and editable (pptxgenjs). The AI's slide pictures wait 25 s at
+  most for Power BI (views still loading are grey boxes). Check: `scripts/checks/slides.ts`.
 - Framed Power BI (`src/routes/iframe.powerbi.tsx`): `/iframe/powerbi?report=…&page=…[&x&y&w&h]` shows one page of a
   library report (row id or Power BI id; page name or display name) with nothing around it; x, y, w, h (page pixels)
   cut a rectangle scaled to the frame, else the whole page; not found: a grey 400×200 box.
 - Messager (`server/teams/`): Teams assistants as rows (`messenger`, `messenger_chat`), each watching its chat every 4 s,
   answering or NO_REPLY, reading only, with chosen documents and models. With PowerPoint allowed, it makes decks as the Presenter does
-  (its owner's layouts too, `read_powerpoint` on a deck sent in the chat). Check: `scripts/checks/teams-mock.ts`.
+  (its owner's layouts too, `read_powerpoint` on a deck sent in the chat). Pictures pasted in the new messages are given
+  with them; files reach the chat only through `attach_document`. Check: `scripts/checks/teams-mock.ts`.
 - Conversations: the item and the conversation are in the address (`?item=…&c=…`, `src/lib/params.ts`); each runs on its
   own. The browser reads rows through `src/lib/db.ts` (`useRows`), refreshed after every tool step (`dbChanged()`).
 - Settings: the .env file gives the defaults (`.env.example`), changes in Settings are saved over them, "Reset to .env"

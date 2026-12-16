@@ -129,12 +129,17 @@ export async function powerbiPicture(url: string, region?: Box, since = 0): Prom
   return kept(cuts, key, Math.max(since, pagePictures.get(pageLink(url))?.at ?? 0), () => cropPicture(page, region!));
 }
 
-/** Every picture of the slides as data (for the HTML drawn on the server). */
-async function inlined(markdown: string, templates: Template[]) {
+/**
+ * Every picture of the slides as data (for the HTML drawn on the server). `powerbiWithin`: the Power BI views not
+ * pictured in that many ms are drawn as grey boxes (their pictures go on being taken, kept for the next time).
+ */
+async function inlined(markdown: string, templates: Template[], powerbiWithin?: number) {
   const slides = parseSlides(markdown);
   const zones = await zonesOf(slides.flatMap(zoneKeys));
   const src = new Map<string, string>();
   const pbi = new Map<string, string>();
+  let late = 0;
+  const deadline = powerbiWithin === undefined ? undefined : new Promise<"late">((r) => setTimeout(() => r("late"), powerbiWithin).unref?.());
   await Promise.all(
     slides.flatMap((c) =>
       resolveSlide(templateOf(templates, c.template), c, zones).map(async (d) => {
@@ -144,23 +149,26 @@ async function inlined(markdown: string, templates: Template[]) {
         }
         const key = d.type === "powerbi" ? `${d.url}|${regionKey(d.region)}` : "";
         if (d.type === "powerbi" && !pbi.has(key)) {
-          const png = await powerbiPicture(d.url, d.region).catch(() => undefined);
-          if (png) pbi.set(key, `data:image/png;base64,${png.toString("base64")}`);
+          pbi.set(key, "");
+          const taking = powerbiPicture(d.url, d.region).catch(() => undefined);
+          const png = deadline ? await Promise.race([taking, deadline]) : await taking;
+          if (png === "late") late++;
+          else if (png) pbi.set(key, `data:image/png;base64,${png.toString("base64")}`);
         }
       }),
     ),
   );
-  return { slides, zones, html: (n: number) => slideHtml(templateOf(templates, slides[n].template), slides[n], { src: (s) => src.get(s) ?? s, powerbi: (u, r) => pbi.get(`${u}|${regionKey(r)}`), zones }) };
+  return { slides, zones, late, html: (n: number) => slideHtml(templateOf(templates, slides[n].template), slides[n], { src: (s) => src.get(s) ?? s, powerbi: (u, r) => pbi.get(`${u}|${regionKey(r)}`) || undefined, zones }) };
 }
 
 /** Pictures of slides (1-based; all when none given). */
-export async function slidePictures(markdown: string, templates: Template[], numbers?: number[], width = 1280) {
-  const { slides, html } = await inlined(markdown, templates);
+export async function slidePictures(markdown: string, templates: Template[], numbers?: number[], width = 1280, powerbiWithin?: number) {
+  const { slides, html, late } = await inlined(markdown, templates, powerbiWithin);
   const wanted = (numbers?.length ? numbers : slides.map((_, i) => i + 1)).filter((n) => n >= 1 && n <= slides.length);
   const out: Buffer[] = [];
   void width;
   for (const n of wanted) out.push(await renderHtml(deckHtml([html(n - 1)]), 1280, 720));
-  return { pictures: out, numbers: wanted, count: slides.length };
+  return { pictures: out, numbers: wanted, count: slides.length, late };
 }
 
 /** The presentation as a PDF: one page per slide, as the app draws it. */
