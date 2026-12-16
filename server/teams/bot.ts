@@ -1,170 +1,659 @@
 /**
  * The Teams assistant: one chat (group or one-to-one) of the signed-in user, watched every few seconds with one
  * light call (its last message); new messages are read and given to the assistant with the conversation before
- * them. It answers when they concern it (its projects, its data, an earlier question, its name) — or says
+ * them. It answers when they concern it (its documents, its data, an earlier question, its name) — or says
  * nothing (NO_REPLY). Its answers are sent as the user, signed with its name, short (a chat), with data tables
  * and the mascot's GIFs. It never answers its own messages (their ids are kept), but may answer the user's.
- * Settings and what happened: .local/teams.json.
+ * Its settings are rows (messenger, messenger_chat, messenger_item: changed in the app or in SQL, `reloadMessengers`);
+ * what happened (log, messages sent, reading state) is kept in .local/teams.json. It runs as its owner.
  */
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { ChatEvent, DatasetRef, ReportRef } from "@shared/types";
-import { toStorage } from "../confluence";
+import type { ChatEvent } from "@shared/types";
+import { DEFAULT_MESSENGER, type MessengerConfig } from "@shared/messenger";
+import { z } from "zod";
+import { markdownHtml } from "./html";
 import { DATA_DIR } from "../settings";
-import { library } from "../library";
-import { runChat } from "../agent/run";
-import { chatName, messageText, teamsApi, type TeamsMessage } from "./api";
-import { MOODS } from "./moods";
+import { asUser, row, rows, run, sqlite } from "../db";
+import { forgetConversation, runChat } from "../agent/run";
+import { chatIdOf, chatName, messageText, renewGifLinks, teamsApi, type ReplyRef, type TeamsMessage } from "./api";
+import { mascotGif } from "./gifs";
+import { attachmentData, type AttachmentData, type AttachmentRequest } from "./documents";
+import { kindOf } from "./attachments";
+import { labelOfTool, THINKING, TYPING } from "./progress";
+import { styleSources } from "./sources";
 
-export type TeamsConfig = {
-  enabled: boolean;
-  chatId?: string;
-  chatName?: string;
-  name: string;
-  description: string;
-  instructions: string;
-  projects: string[];
-  reportIds: string[];
-  datasetIds: string[];
-  /** Answers at most this many times an hour (beyond: silent). */
-  maxPerHour: number;
-  /** "relevant": whatever concerns it; "mentions": only when its name is written. */
-  mode: "relevant" | "mentions";
-};
-export type TeamsLog = { at: string; from: string; text: string; reply?: string; gif?: string; skipped?: string; error?: string };
-type State = { lastTime?: string; lastPreview?: string; sent: string[]; log: TeamsLog[]; replies: number[]; status?: string };
+export type TeamsConfig = MessengerConfig;
+/** What the assistant did on one look: its tools (with their failures), its raw reply, the GIF it asked for and what became of it. */
+export type TeamsTrace = { tool: string; args: unknown; status: string; result?: string; ms?: number };
+export type TeamsLog = { at: string; chat?: string; from: string; text: string; reply?: string; gif?: string; skipped?: string; error?: string; trace?: TeamsTrace[]; rawReply?: string; gifAsked?: string; notes?: string[]; ms?: number };
+/** An answer that never reached the chat (the run or the sending failed): its messages, the documents it was attaching, why. */
+type Undelivered = { messages: string[]; attachments: AttachmentRequest[]; reason: string; at: string };
+/** What belongs to one watched chat: how far it was read, and what is pending in it. The rest of the state is shared by all the chats. */
+type ChatState = { lastTime?: string; lastPreview?: string; seen?: string[]; undelivered?: Undelivered; limitNotice?: string };
+type State = { chats: Record<string, ChatState>; sent: string[]; log: TeamsLog[]; replies: number[]; status?: string; lastMessage?: { at: string; text: string; gif?: string; files?: string[] } };
+
+/** Microsoft not answering in time or throttling: worth sending again. */
+const transient = (e: unknown) => !!(e as { transient?: boolean })?.transient || /did not answer|aborted|timed out|throttl|\b(429|502|503|504)\b/i.test(e instanceof Error ? e.message : String(e));
+/** An answer that says a file comes with it. */
+const CLAIMS_FILE = /pi[eè]ces?[- ]jointes?|ci-joints?|\ben pj\b|\battached\b|\battachment\b|\bvoici (le|la|ton|votre) (fichier|pbix|rapport|classeur|présentation|pptx|excel)/i;
+const sameAttachment = (a: AttachmentRequest, b: AttachmentRequest) => a.kind === b.kind && a.id === b.id;
 
 const FILE = join(DATA_DIR, "teams.json");
-const GIFS = join(DATA_DIR, "gifs");
-const DEFAULT: TeamsConfig = { enabled: false, name: "Scuba", description: "The team's data assistant: it knows the reports, the models and the projects' rules, and answers questions about the figures.", instructions: "", projects: [], reportIds: [], datasetIds: [], maxPerHour: 20, mode: "relevant" };
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const patchSchema = z.object({
+  enabled: z.boolean().optional(), chats: z.array(z.object({ id: z.string().min(1), name: z.string().optional() }).strict()).max(50).optional(),
+  name: z.string().trim().min(1).max(100).optional(), description: z.string().optional(), instructions: z.string().optional(),
+  resourceIds: z.array(z.number().int()).optional(), reportIds: z.array(z.number().int()).optional(), datasetIds: z.array(z.number().int()).optional(),
+  maxPerHour: z.number().int().min(1).max(1000).optional(), checkSeconds: z.number().int().min(2).max(3600).optional(),
+  mode: z.enum(["relevant", "all", "mentions"]).optional(), audience: z.enum(["all", "self"]).optional(),
+  capabilities: z.object({ dax: z.boolean(), gif: z.boolean(), excel: z.boolean(), powerpoint: z.boolean(), powerbi: z.boolean() }).optional(),
+}).strict();
 
-let config: TeamsConfig = DEFAULT;
-let state: State = { sent: [], log: [], replies: [] };
-let loaded = false;
-let busy = false;
+function makeBot(id: string, ownerId: number, initialConfig: TeamsConfig, initialState: Partial<State> = {}) {
+let config: TeamsConfig = initialConfig;
+let state: State = { sent: [], log: [], replies: [], ...initialState, chats: { ...initialState.chats } };
+for (const c of config.chats) state.chats[c.id] ??= {};
+/** The chats being looked at right now, and those whose answer is being prepared: each chat is handled on its own, in parallel with the others. */
+const busyChats = new Set<string>();
+const answeringChats = new Set<string>();
+/** The last failure of each chat (live): a chat that fails does not stop the others. */
+const errors = new Map<string, string>();
+/** Live: when the chat was last looked at, and whether an answer is being prepared. */
+let lastLook: string | undefined;
+/** When each chat is looked at next: they are spread over the interval instead of all asked at once. */
+const nextDue = new Map<string, number>();
+const persist = persistAll;
 
-async function load() {
-  if (loaded) return;
-  loaded = true;
-  const f = Bun.file(FILE);
-  if (await f.exists()) {
-    const saved = await f.json().catch(() => ({}));
-    config = { ...DEFAULT, ...(saved.config ?? {}) };
-    state = { sent: [], log: [], replies: [], ...(saved.state ?? {}) };
-  }
+async function status() {
+  const used = state.replies.filter((t) => Date.now() - t < 3600_000);
+  return {
+    id, config,
+    log: state.log.slice(-40).reverse(),
+    status: state.status,
+    lastMessage: state.lastMessage,
+    live: { lastCheck: lastLook, answering: answeringChats.size > 0, used: used.length, limit: config.maxPerHour, resetsAt: used.length ? new Date(Math.min(...used) + 3600_000).toISOString() : undefined },
+  };
 }
-async function persist() {
-  await mkdir(DATA_DIR, { recursive: true });
-  await Bun.write(FILE, JSON.stringify({ config, state: { ...state, sent: state.sent.slice(-300), log: state.log.slice(-60) } }, null, 1));
+
+/** Everything the assistant did (its tools, failures, raw replies, GIFs), for download: the settings without secrets, the status, the log kept. */
+async function history() {
+  const used = state.replies.filter((t) => Date.now() - t < 3600_000).length;
+  return { exportedAt: new Date().toISOString(), config, status: state.status, repliesLastHour: used, lastCheck: lastLook, log: [...state.log].reverse() };
 }
 
-export async function teamsStatus() {
-  await load();
-  const gifs = await Promise.all(MOODS.map(async (m) => [m, await Bun.file(join(GIFS, `${m}.gif`)).exists()] as const));
-  return { config, log: state.log.slice(-40).reverse(), status: state.status, gifs: Object.fromEntries(gifs) };
-}
-
-export async function updateTeams(patch: Partial<TeamsConfig>) {
-  await load();
-  const switched = patch.chatId !== undefined && patch.chatId !== config.chatId;
-  config = { ...config, ...patch };
-  // A new chat (or switched on): only the messages from now on.
-  if (switched || (patch.enabled && !state.lastTime)) Object.assign(state, { lastTime: new Date().toISOString(), lastPreview: undefined });
-  state.status = config.enabled ? (config.chatId ? "watching" : "choose a chat") : "off";
+/** Forgets the answers of the last hour: the hourly limit starts again from zero. */
+async function resetLimit() {
+  state.replies = [];
+  for (const c of Object.values(state.chats)) c.limitNotice = undefined;
   await persist();
-  return teamsStatus();
+  return status();
 }
 
-export async function saveGif(mood: string, data: Uint8Array) {
-  if (!MOODS.includes(mood)) throw new Error("Unknown mood");
-  await mkdir(GIFS, { recursive: true });
-  await Bun.write(join(GIFS, `${mood}.gif`), data);
+async function update(patch: Partial<TeamsConfig>) {
+  patch = patchSchema.parse(patch);
+  if (patch.chats) patch.chats = [...new Map(patch.chats.map((c) => [c.id, c])).values()];
+  writeConfig(Number(id), { ...config, ...patch });
+  return adopt(readConfig(Number(id))!, patch.enabled);
 }
 
-export async function teamsChats() {
+/** Takes the settings the rows now hold (changed here, in the app or by SQL). */
+async function adopt(next: TeamsConfig, enabling?: boolean) {
+  const before = config.chats.map((c) => c.id);
+  if (JSON.stringify(next) === JSON.stringify(config) && !enabling) return status();
+  for (const c of before) forgetConversation(`teams:${id}:${c}`);
+  const patch = { enabled: enabling ?? (next.enabled && !config.enabled) };
+  config = next;
+  const now = new Date().toISOString();
+  // A chat that leaves is forgotten; one that arrives (or one watched for the first time): only the messages from now on.
+  for (const c of before) if (!config.chats.some((x) => x.id === c)) (delete state.chats[c], errors.delete(c));
+  for (const c of config.chats) {
+    if (!before.includes(c.id)) state.chats[c.id] = { lastTime: now, seen: [] };
+    else if (patch.enabled && !state.chats[c.id]?.lastTime) state.chats[c.id] = { ...state.chats[c.id], lastTime: now };
+  }
+  state.status = config.enabled ? (config.chats.length ? "watching" : "choose a chat") : "off";
+  await persist();
+  return status();
+}
+
+/** Removes a chat from the ones watched, by its id or its name. */
+async function removeChat(chat: string) {
+  const wanted = chat.toLocaleLowerCase();
+  const found = config.chats.find((c) => c.id === chat) ?? config.chats.find((c) => c.name?.toLocaleLowerCase() === wanted);
+  if (!found) throw new Error(`This assistant does not watch "${chat}".`);
+  return update({ chats: config.chats.filter((c) => c.id !== found.id) });
+}
+
+/** Adds the chat of a Teams link to the ones watched, after checking access to the chat and its messages. */
+async function setChat(link: string) {
+  const id = chatIdOf(link);
   const api = teamsApi();
-  const me = await api.me();
-  return (await api.chats()).map((c) => ({ id: c.id, name: chatName(c, me.displayName), type: c.chatType, last: c.lastMessagePreview?.createdDateTime }));
+  const signal = AbortSignal.timeout(20_000);
+  let chat: Awaited<ReturnType<typeof api.chat>>;
+  try {
+    chat = await api.chat(id, signal).catch((e) => Promise.reject(new Error(`This chat cannot be opened with your account (${e instanceof Error ? e.message : e}).`)));
+    await api.messages(id, 1, signal).catch((e) => Promise.reject(new Error(`This chat's messages cannot be read (${e instanceof Error ? e.message : e}).`)));
+  } catch (e) {
+    if (signal.aborted) throw Object.assign(new Error("Microsoft Teams did not respond within 20 seconds. Please try again."), { status: 504 });
+    throw e;
+  }
+  const chatKey = chat.id ?? id;
+  return update({ chats: [...config.chats.filter((c) => c.id !== chatKey), { id: chatKey, name: chatName(chat) }] });
+}
+
+/** The latest messages of one of the watched chats (the first one by default). */
+async function messages(chatId = config.chats[0]?.id) {
+  if (!chatId) return [];
+  if (!config.chats.some((c) => c.id === chatId)) throw new Error("This chat is not watched by this assistant.");
+  const api = teamsApi();
+  const [me, list] = await Promise.all([signedIn(api), api.messages(chatId, 20)]);
+  return list
+    .filter((m) => m.messageType === "message" && !m.deletedDateTime)
+    .map((m) => ({
+      id: m.id,
+      at: m.createdDateTime,
+      from: m.from?.user?.displayName ?? (m.from as { application?: { displayName?: string } } | null | undefined)?.application?.displayName ?? "",
+      mine: m.from?.user?.id === me.id,
+      text: messageText(m) || (m.attachments?.length ? m.attachments.map((x) => `📎 ${x.name || x.contentType}`).join("\n") : ""),
+    }));
 }
 
 /* ----------------------------------- Loop ----------------------------------- */
 
 const line = (m: TeamsMessage, bot: string) => {
   const t = new Date(m.createdDateTime).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
-  return `[${t}] ${state.sent.includes(m.id) ? `${bot} (you)` : (m.from?.user?.displayName ?? "?")}: ${messageText(m).replace(/^🤖\s*\S+\s*/, "")}`;
+  // The files of a message and where they are: a document to change is taken from that very message.
+  const files = (m.attachments ?? []).filter((a) => a.name);
+  const described = files.map((a) => `${a.name}${kindOf(a.name) ? ` (${kindOf(a.name)})` : " (unreadable type)"}`);
+  return `[${t}] ${state.sent.includes(m.id) ? `${bot} (you)` : (m.from?.user?.displayName ?? "?")}: ${messageText(m).replace(/^🤖\s*\S+\s*/, "")}${files.length ? ` [📎 ${described.join(", ")} — attached to message id ${m.id}]` : ""}`;
 };
 
-/** One look at the chat: nothing new (one light call), or the new messages handled. */
-export async function teamsTick() {
-  await load();
-  if (!config.enabled || !config.chatId || busy) return;
-  const api = teamsApi();
-  busy = true;
-  try {
-    const last = await api.lastMessage(config.chatId);
-    if (!last || last.id === state.lastPreview) return;
-    state.lastPreview = last.id;
-    const recent = (await api.messages(config.chatId, 30)).filter((m) => m.messageType === "message" && !m.deletedDateTime).sort((a, b) => a.createdDateTime.localeCompare(b.createdDateTime));
-    const fresh = recent.filter((m) => (!state.lastTime || m.createdDateTime > state.lastTime) && !state.sent.includes(m.id) && !messageText(m).startsWith(`🤖 ${config.name}`));
-    if (recent.length) state.lastTime = recent.at(-1)!.createdDateTime;
-    if (!fresh.length) return void (await persist());
-    await respond(fresh, recent);
-    await persist();
-  } catch (e) {
-    state.status = `error: ${e instanceof Error ? e.message : e}`;
-  } finally {
-    busy = false;
-  }
+/** One look at every watched chat, all at once (they share the assistant's hourly limit): nothing new (one light call each), or the new messages handled. A chat still being answered is not looked at again, and does not hold the others back. */
+async function tick(only?: Set<string>) {
+  if (!config.enabled) return;
+  await Promise.all([...config.chats].filter((c) => !busyChats.has(c.id) && (!only || only.has(c.id))).map(async (chat) => {
+    busyChats.add(chat.id);
+    try {
+      const error = await tickChat(chat.id, chat.name ?? chat.id);
+      if (error) errors.set(chat.id, error);
+      else errors.delete(chat.id);
+      if (error && THROTTLED.test(error)) {
+        pause = Math.min(120_000, pause ? pause * 2 : 15_000);
+        pausedUntil = Date.now() + pause;
+      } else if (!error) pause = 0;
+      if (bots.has(id) && config.enabled) state.status = errors.size ? `error: ${[...errors].map(([k, v]) => (config.chats.length > 1 ? `${config.chats.find((c) => c.id === k)?.name ?? k}: ${v}` : v)).join("; ")}` : "watching";
+    } finally {
+      answeringChats.delete(chat.id);
+      busyChats.delete(chat.id);
+    }
+  }));
 }
 
-async function respond(fresh: TeamsMessage[], recent: TeamsMessage[]) {
+/** One look at one chat. Returns its failure, if any: a chat that fails does not stop the others. */
+async function tickChat(chatId: string, label: string): Promise<string | undefined> {
   const api = teamsApi();
-  const chatId = config.chatId!;
+  const cs = state.chats[chatId];
+  if (!cs) return;
+  const startingConfig = JSON.stringify(config);
+  const current = () => bots.has(id) && state.chats[chatId] === cs && JSON.stringify(config) === startingConfig;
+  try {
+    // The newest messages directly: the chat's lastMessagePreview can lag tens of seconds behind.
+    const account = signedIn(api);
+    const latest = await api.messages(chatId, 30);
+    if (!current()) return;
+    lastLook = new Date().toISOString();
+    const last = latest.reduce<TeamsMessage | undefined>((a, m) => (!a || m.createdDateTime > a.createdDateTime ? m : a), undefined);
+    if (!last || last.id === cs.lastPreview) return;
+    const recent = latest.filter((m) => m.messageType === "message" && !m.deletedDateTime).sort((a, b) => a.createdDateTime.localeCompare(b.createdDateTime) || a.id.localeCompare(b.id));
+    const me = await account;
+    if (!current()) return;
+    const fresh = recent.filter((m) => {
+      const text = messageText(m);
+      return (text || m.attachments?.some((a) => a.name)) && (!cs.lastTime || m.createdDateTime >= cs.lastTime) && !cs.seen?.includes(m.id) && !wasSent(m.id) && !(m.from?.user?.id === me.id && /^🤖\s/.test(text)) && (config.audience !== "self" || m.from?.user?.id === me.id)
+        && (config.mode !== "mentions" || text.toLocaleLowerCase().includes(config.name.toLocaleLowerCase()));
+    });
+    if (fresh.length) {
+      answeringChats.add(chatId);
+      // Messages of the same person sent in a row are answered once, to the last one, with the others as context.
+      const groups: TeamsMessage[][] = [];
+      for (const m of fresh) {
+        const group = groups.at(-1);
+        if (group && group[0].from?.user?.id === m.from?.user?.id) group.push(m);
+        else groups.push([m]);
+      }
+      for (const group of groups) {
+        const last = group.at(-1)!;
+        await respond(group, recent.slice(0, recent.indexOf(last) + 1), chatId, label, cs);
+        if (!current()) return;
+        cs.lastTime = last.createdDateTime;
+        cs.seen = [...(cs.seen ?? []), ...group.map((m) => m.id)].slice(-300);
+        await persist();
+      }
+    }
+    if (recent.length && (!cs.lastTime || recent.at(-1)!.createdDateTime > cs.lastTime)) cs.lastTime = recent.at(-1)!.createdDateTime;
+    cs.seen = [...new Set([...(cs.seen ?? []), ...recent.filter((m) => m.createdDateTime === cs.lastTime).map((m) => m.id)])].slice(-300);
+    cs.lastPreview = last.id;
+    await persist();
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    const last = [...state.log].reverse().find((l) => l.chat === label);
+    if (last && !last.reply && !last.skipped) last.error ??= message;
+    await persist().catch((error) => console.error("Could not save messenger state:", error));
+    return message;
+  }
+}
+/** Answers one group of messages. The hourly limit is shared by chats answering at the same time: a slot is taken before the answer is prepared and given back when nothing is sent. */
+async function respond(fresh: TeamsMessage[], recent: TeamsMessage[], chatId: string, chatLabel: string, cs: ChatState) {
+  const slot: { at?: number; used: boolean } = { used: false };
+  try {
+    await prepareAnswer(fresh, recent, chatId, chatLabel, cs, slot);
+  } finally {
+    if (slot.at !== undefined && !slot.used) {
+      const i = state.replies.indexOf(slot.at);
+      if (i >= 0) state.replies.splice(i, 1);
+    }
+  }
+}
+async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chatId: string, chatLabel: string, cs: ChatState, slot: { at?: number; used: boolean }) {
+  const api = teamsApi();
+  const startingConfig = JSON.stringify(config);
+  const watched = () => config.enabled && config.chats.some((c) => c.id === chatId) && state.chats[chatId] === cs && bots.has(id) && JSON.stringify(config) === startingConfig;
   const text = fresh.map((m) => messageText(m)).join(" ");
-  const entry: TeamsLog = { at: new Date().toISOString(), from: [...new Set(fresh.map((m) => m.from?.user?.displayName ?? "?"))].join(", "), text: text.slice(0, 500) };
+  const started = Date.now();
+  const entry: TeamsLog = { at: new Date().toISOString(), chat: chatLabel, from: [...new Set(fresh.map((m) => m.from?.user?.displayName ?? "?"))].join(", "), text: text.slice(0, 500) };
   state.log.push(entry);
-  if (config.mode === "mentions" && !new RegExp(`\\b${config.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)) return void (entry.skipped = "not mentioned");
+  if (config.mode === "mentions" && !text.toLocaleLowerCase().includes(config.name.toLocaleLowerCase())) return void (entry.skipped = "not mentioned");
   state.replies = state.replies.filter((t) => Date.now() - t < 3600_000);
-  if (state.replies.length >= config.maxPerHour) return void (entry.skipped = `limit of ${config.maxPerHour} answers an hour`);
-  // What it works with: the projects, the catalog's reports and models chosen.
-  const [reports, models] = await Promise.all([library("report").catch(() => []), library("dataset").catch(() => [])]);
-  const references: ReportRef[] = reports.filter((e) => e.id && config.reportIds.includes(e.id)).map((e) => ({ id: e.id!, groupId: e.groupId, appId: e.appId, name: e.name }));
-  const datasets: DatasetRef[] = models.filter((e) => e.id && config.datasetIds.includes(e.id)).map((e) => ({ id: e.id!, groupId: e.groupId, name: e.name }));
+  if (state.replies.length >= config.maxPerHour) {
+    entry.skipped = `limit of ${config.maxPerHour} answers an hour`;
+    // Said once per window (and only to a message addressed to it): when it will answer again.
+    const resetsAt = new Date(Math.min(...state.replies) + 3600_000);
+    const addressed = config.mode !== "relevant" || text.toLocaleLowerCase().includes(config.name.toLocaleLowerCase());
+    if (addressed && cs.limitNotice !== resetsAt.toISOString()) {
+      const at = resetsAt.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+      const minutes = Math.max(1, Math.ceil((resetsAt.getTime() - Date.now()) / 60_000));
+      const noticeHtml = `<p>🤖 <b>${escapeHtml(config.name)}</b></p><p>⏳ J'ai atteint ma limite de <b>${config.maxPerHour} réponse${config.maxPerHour > 1 ? "s" : ""} par heure</b>. Je pourrai de nouveau répondre à <b>${at}</b> (dans ${minutes} min).</p>`;
+      try {
+        const id = await api.send(chatId, noticeHtml);
+        state.sent.push(id);
+        cs.limitNotice = resetsAt.toISOString();
+        (entry.notes ??= []).push(`Limit notice sent: answers again at ${at}`);
+      } catch (e) {
+        (entry.notes ??= []).push(`Limit notice not sent: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    return;
+  }
+  slot.at = Date.now();
+  state.replies.push(slot.at);
+  // What it works with: the library's reports, models and documents chosen (read with SQL; the documents given whole).
+  const inspirations = [...config.reportIds.map((i) => ({ kind: "report" as const, id: i })), ...config.datasetIds.map((i) => ({ kind: "dataset" as const, id: i }))];
   const before = recent.filter((m) => !fresh.includes(m)).slice(-15);
+  // An earlier answer that never reached the chat: said to the assistant (its conversation still holds that turn,
+  // it must not believe it was sent), and, for the same message, its documents are attached again whatever it does.
+  const ids = fresh.map((m) => m.id);
+  const pending = cs.undelivered;
+  const retrying = !!pending && pending.messages.some((m) => ids.includes(m));
+  const undeliveredNote = pending
+    ? `<note>\nYour previous answer${retrying ? " to this message" : ""} was NOT delivered to the chat (${pending.reason}): nobody saw it, no file was sent.${pending.attachments.length ? ` The documents it was attaching still exist (${pending.attachments.map((a) => `${a.kind} ${a.id}`).join(", ")})${retrying ? " and are attached to this answer automatically" : ": call attach_document again to send one"}.` : ""} Never say it was already done or already attached: answer as if for the first time.\n</note>`
+    : "";
   const message = [
+    undeliveredNote,
     before.length ? `The conversation before (oldest first):\n${before.map((m) => line(m, config.name)).join("\n")}` : "",
-    `New message${fresh.length > 1 ? "s" : ""} (ids ${fresh.map((m) => m.id).join(", ")}):\n${fresh.map((m) => line(m, config.name)).join("\n")}`,
-    "Answer them now as the chat's assistant, or reply exactly NO_REPLY when nothing calls for you.",
+    `New message${fresh.length > 1 ? "s" : ""} (ids ${ids.join(", ")}):\n${fresh.map((m) => line(m, config.name)).join("\n")}`,
+    config.mode === "relevant" ? "Answer them now as the chat's assistant, or reply exactly NO_REPLY when nothing calls for you." : "Answer the new messages now.",
   ]
     .filter(Boolean)
     .join("\n\n");
   let reply = "";
   let gif: string | undefined;
-  const tables = new Map<number, string>();
-  const emit = (e: ChatEvent) => {
-    if (e.type === "text") reply += e.text;
-    else if (e.type === "effect" && e.name === "gif") gif = String(e.data);
-    else if (e.type === "effect" && e.name === "table") tables.set((e.data as { n: number }).n, (e.data as { html: string }).html);
-    else if (e.type === "error") entry.error = e.error;
+  // Drawn (or read from the cache) as soon as it is asked for, while the answer is still being written.
+  let gifBytes: Promise<Uint8Array | Error> | undefined;
+  const attachments: AttachmentRequest[] = retrying ? [...pending!.attachments] : [];
+  const asked: AttachmentRequest[] = [];
+  const images: AttachmentData[] = [];
+  // The live message: sent at once ("is typing"), edited with what the assistant does, then with its answer.
+  const safeName = escapeHtml(config.name);
+  const live = (label: string) => `<p>🤖 <b>${safeName}</b></p><p><i>${label}</i></p>`;
+  const mentioned = text.toLocaleLowerCase().includes(config.name.toLocaleLowerCase());
+  let liveId: string | undefined;
+  let shown = TYPING;
+  let dirty = false;
+  let finished = false;
+  let editing: Promise<void> | undefined;
+  const target = fresh.at(-1)!;
+  const quote: ReplyRef | undefined = target.from?.user ? { id: target.id, sender: target.from.user.displayName, senderId: target.from.user.id, preview: messageText(target) || "📎" } : undefined;
+  if (api.edit && (config.mode !== "relevant" || mentioned)) {
+    try {
+      liveId = await api.send(chatId, live(TYPING), undefined, [], [], quote);
+      state.sent.push(liveId);
+    } catch (e) {
+      (entry.notes ??= []).push(`Live message not sent: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  // Edits are spaced out (Teams throttles them) and always show the latest label.
+  const progress = (label: string) => {
+    if (!liveId || finished || label === shown) return;
+    shown = label;
+    dirty = true;
+    editing ??= (async () => {
+      while (dirty && !finished) {
+        dirty = false;
+        await new Promise((r) => setTimeout(r, 1500));
+        if (finished) break;
+        await api.edit!(chatId, liveId!, live(shown), undefined, [], [], quote).catch(() => undefined);
+      }
+    })().finally(() => (editing = undefined));
   };
-  await runChat({ conversationId: `teams:${chatId}`, screen: "teams", message, scope: { doc: { name: config.name, description: config.description, instructions: config.instructions, chat: config.chatName, chatId }, projects: config.projects, references, datasets } }, emit, new AbortController().signal);
-  reply = reply.trim();
-  if (!reply || /^NO_REPLY\b/.test(reply)) return void (entry.skipped = "nothing for it");
-  // Tables where the reply put them ({{table:1}}), the others after it.
-  let html = toStorage(reply.replace(/\{\{table:(\d+)\}\}/g, (_, n) => `TABLE_${n}_HERE`));
-  for (const [n, t] of tables) html = html.includes(`TABLE_${n}_HERE`) ? html.replace(new RegExp(`(<p>)?TABLE_${n}_HERE(</p>)?`), t) : `${html}${t}`;
-  const signed = `<p>🤖 <b>${config.name}</b></p>${html}`;
-  const gifFile = gif && MOODS.includes(gif) ? Bun.file(join(GIFS, `${gif}.gif`)) : undefined;
-  const bytes = gifFile && (await gifFile.exists()) ? new Uint8Array(await gifFile.arrayBuffer()) : undefined;
-  const id = await api.send(chatId, signed, bytes);
-  state.sent.push(id);
-  state.replies.push(Date.now());
-  Object.assign(entry, { reply: reply.slice(0, 800), gif: bytes ? gif : undefined });
+  const dropLive = async () => {
+    finished = true;
+    await editing;
+    if (liveId) await api.remove?.(chatId, liveId).catch(() => undefined);
+    liveId = undefined;
+  };
+  const emit = (e: ChatEvent) => {
+    if (e.type === "text") (reply += e.text), progress(TYPING);
+    else if (e.type === "effect" && e.name === "gif") ((gif = String(e.data)), (entry.gifAsked = gif), (gifBytes = mascotGif(gif).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))));
+    else if (e.type === "tool" && e.status === "running") progress(labelOfTool(e.name));
+    else if (e.type === "tool") {
+      (entry.trace ??= []).push({ tool: e.name, args: e.args, status: e.status, result: e.result?.slice(0, 1500), ms: e.ms });
+      progress(THINKING);
+    } else if (e.type === "effect" && e.name === "image") {
+      const p = e.data as { name: string; mediaType: string; data: string };
+      if (images.length < 4) images.push({ name: p.name, type: p.mediaType, data: new Uint8Array(Buffer.from(p.data, "base64")) });
+    } else if (e.type === "effect" && e.name === "attachment") {
+      const a = e.data as AttachmentRequest;
+      asked.push(a);
+      if (!attachments.some((x) => sameAttachment(x, a))) attachments.push(a);
+    } else if (e.type === "error") entry.error = e.error;
+  };
+  const ask = (text: string) => runChat({ conversationId: `teams:${id}:${chatId}`, screen: "teams", message: text, scope: { item: { kind: "messenger", id: Number(id) }, teams: { messengerId: Number(id), chat: chatLabel, chatId }, inspirations, resources: config.resourceIds } }, emit, new AbortController().signal);
+  let delivered = false;
+  try {
+    await ask(message);
+    if (entry.error) throw new Error(entry.error);
+    // An answer announcing a file that no attach_document of this answer sends: asked once to send it, or to say so.
+    if (!attachments.length && CLAIMS_FILE.test(reply) && (config.capabilities.excel || config.capabilities.powerpoint || config.capabilities.powerbi)) {
+      (entry.notes ??= []).push("The answer announced a file without attaching one: asked to attach it");
+      entry.rawReply = reply.slice(0, 2000);
+      reply = "";
+      await ask("<note>\nYour answer says a file comes with it, but you did not call attach_document in this answer: no file would be sent (a file is only sent with the answer that calls attach_document, even if you attached it before). Call attach_document now with the document the request is about (for a PBIX sent in the chat, the Builder report created from that very file), then write your answer again. If there is no document to send, write your answer again without announcing one.\n</note>");
+      if (entry.error) throw new Error(entry.error);
+      if (!attachments.length && CLAIMS_FILE.test(reply)) throw new Error("The answer still announces a file that was not attached: not sent, to avoid a false claim.");
+    }
+    if (!watched()) return void (entry.skipped = "messenger settings changed while preparing answer");
+    reply = reply.trim();
+    entry.rawReply = reply.slice(0, 2000);
+    entry.ms = Date.now() - started;
+    const silent = !reply || /^NO_REPLY\b/.test(reply);
+    reply = reply.replace(/\s*NO_REPLY\s*$/, "");
+    // A GIF asked for without a word is still sent (alone); NO_REPLY with a GIF is the GIF only.
+    if (silent && !gif && !attachments.length && !images.length) return void ((entry.skipped = "nothing for it"), (cs.undelivered = undefined));
+    if (silent) reply = "";
+    // Real markdown (bold, lists, tables…) as the chat's HTML.
+    const html = styleSources(markdownHtml(reply));
+    const seconds = ((Date.now() - started) / 1000).toFixed(1);
+    const signed = `<p>🤖 <b>${safeName}</b> <i>⏱ ${seconds} s</i></p><br>${reply ? html : ""}`;
+    const drawn = gifBytes ? await gifBytes : undefined;
+    const bytes = drawn instanceof Uint8Array ? drawn : undefined;
+    if (drawn instanceof Error) (entry.notes ??= []).push(`GIF "${gif}" could not be made (${drawn.message}): sent without it`);
+    const capability = { report: "powerbi", presentation: "powerpoint", analysis: "excel" } as const;
+    if (attachments.some((a) => !config.capabilities[capability[a.kind]])) throw new Error("An attachment capability was disabled before sending.");
+    if (gif && !config.capabilities.gif) throw new Error("The GIF capability was disabled before sending.");
+    if (retrying && pending!.attachments.some((a) => !asked.some((x) => sameAttachment(x, a)))) (entry.notes ??= []).push(`Attached again from the undelivered answer: ${pending!.attachments.map((a) => `${a.kind} ${a.id}`).join(", ")}`);
+    const files = await Promise.all(attachments.map(attachmentData));
+    if (!watched()) return void (entry.skipped = "messenger settings changed while preparing attachments");
+    // No more progress edits: the live message gets its final content.
+    finished = true;
+    await editing;
+    // Microsoft not answering in time (sharing the files, reading the members) is sent again, a few seconds later.
+    const retried = async <T,>(call: () => Promise<T>): Promise<T> => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await call();
+        } catch (e) {
+          if (attempt >= 2 || !transient(e)) throw e;
+          (entry.notes ??= []).push(`Sending failed (${e instanceof Error ? e.message : e}): tried again`);
+          await new Promise((r) => setTimeout(r, attempt ? 10_000 : 3_000));
+        }
+      }
+    };
+    // The live message becomes the answer; when it cannot be edited (or was never sent), the answer is a new message.
+    const send = async (gifBytes?: Uint8Array) => {
+      if (liveId && api.edit) {
+        try {
+          await retried(() => api.edit!(chatId, liveId!, signed, gifBytes, files, images, quote));
+          return liveId;
+        } catch (e) {
+          (entry.notes ??= []).push(`Editing the live message failed (${e instanceof Error ? e.message : e}): sent as a new message`);
+        }
+      }
+      const sent = await retried(() => api.send(chatId, signed, gifBytes, files, images, quote));
+      if (liveId) await api.remove?.(chatId, liveId).catch(() => undefined);
+      return sent;
+    };
+    let sentId: string;
+    let gifSent = !!bytes;
+    try {
+      sentId = await send(bytes);
+    } catch (e) {
+      if (!bytes) throw e;
+      (entry.notes ??= []).push(`Sending with the GIF failed (${e instanceof Error ? e.message : e}): sent without it`);
+      sentId = await send();
+      gifSent = false;
+    }
+    delivered = true;
+    cs.undelivered = undefined;
+    if (!state.sent.includes(sentId)) state.sent.push(sentId);
+    slot.used = true;
+    state.replies[state.replies.indexOf(slot.at!)] = Date.now();
+    state.lastMessage = { at: new Date().toISOString(), text: reply, gif: gifSent ? gif : undefined, files: files.map((f) => f.name) };
+    Object.assign(entry, { reply: reply.slice(0, 800), gif: gifSent ? gif : undefined });
+    if (files.length) (entry.notes ??= []).push(`Attachments sent: ${files.map((f) => f.name).join(", ")}`);
+    if (images.length) (entry.notes ??= []).push(`Pictures sent: ${images.map((f) => f.name).join(", ")}`);
+    if (gifSent) (entry.notes ??= []).push("GIF sent");
+  } catch (e) {
+    // Nothing reached the chat: remembered for the next attempt (the same message is looked at again).
+    cs.undelivered = { messages: [...new Set([...(retrying ? pending!.messages : []), ...ids])], attachments, reason: e instanceof Error ? e.message : String(e), at: new Date().toISOString() };
+    throw e;
+  } finally {
+    // No answer (nothing to say, an error, settings changed): the "is typing" message does not stay.
+    if (!delivered) await dropLive();
+  }
+}
+return {
+  status, history, resetLimit, update, adopt, setChat, removeChat, messages, ownerId,
+  tick: (only?: Set<string>) => asUser(ownerId, () => tick(only)),
+  data: () => ({ id, config, state: { ...state, sent: state.sent.slice(-300), log: state.log.slice(-60) } }),
+  sent: (messageId: string) => state.sent.includes(messageId),
+  named: (text: string) => text.startsWith(`🤖 ${config.name}`),
+  scheduled() {
+    const now = Date.now();
+    if (now < pausedUntil) return;
+    const every = Math.max(2, config.checkSeconds || 8) * 1000;
+    // Each chat has its own turn, the first ones spread over the interval: three chats are not read in the same second.
+    config.chats.forEach((c, i) => { if (!nextDue.has(c.id)) nextDue.set(c.id, now + (i * every) / config.chats.length); });
+    const due = config.chats.filter((c) => (nextDue.get(c.id) ?? 0) <= now && !busyChats.has(c.id));
+    if (!due.length) return;
+    for (const c of due) nextDue.set(c.id, now + every - 500);
+    void asUser(ownerId, () => tick(new Set(due.map((c) => c.id))));
+  },
+};
 }
 
+type Bot = ReturnType<typeof makeBot>;
+const bots = new Map<string, Bot>();
+// The signed-in account (its id only tells which messages are the user's own) never changes in practice: it is kept on disk and
+// in memory, and /me (which Graph throttles, and can take many seconds) is only refreshed in the background every 10 minutes,
+// never waited for once an account is known — reading the messages does not depend on it.
+type Account = { id: string; displayName?: string };
+let savedAccount: Account | undefined;
+const accounts = new WeakMap<object, { at: number; account: Promise<Account>; value?: Account }>();
+function signedIn(api: ReturnType<typeof teamsApi>): Promise<Account> {
+  const cached = accounts.get(api);
+  if (cached && Date.now() - cached.at < 10 * 60_000) return cached.account;
+  const known = cached?.value ?? savedAccount;
+  const fetched = api.me().then((a) => {
+    if (savedAccount?.id !== a.id) { savedAccount = a; void persistAll().catch(() => undefined); }
+    return a;
+  });
+  const entry: { at: number; account: Promise<Account>; value?: Account } = { at: Date.now(), account: known ? Promise.resolve(known) : fetched, value: known };
+  accounts.set(api, entry);
+  fetched.then((a) => { entry.value = a; entry.account = Promise.resolve(a); }, () => {
+    if (known) entry.at = Date.now() - 9 * 60_000; // refresh failed: the known account stays, tried again in a minute
+    else if (accounts.get(api) === entry) accounts.delete(api);
+  });
+  return entry.account;
+}
+/** Graph throttling (429) or not answering: every chat waits, longer each time, instead of asking again at once. */
+const THROTTLED = /\b429\b|throttl|still busy|did not answer in time/i;
+let pausedUntil = 0;
+let pause = 0;
+
+/* --------------------------------- Settings in rows --------------------------------- */
+
+type MessengerRow = { id: number; owner_id: number; name: string; description: string | null; instructions: string | null; enabled: number; mode: TeamsConfig["mode"]; audience: TeamsConfig["audience"]; max_per_hour: number; check_seconds: number; can_dax: number; can_gif: number; can_excel: number; can_powerpoint: number; can_powerbi: number };
+
+/** An assistant's settings from its rows (undefined when it no longer exists). */
+export function readConfig(id: number): TeamsConfig | undefined {
+  const m = row<MessengerRow>("SELECT * FROM messenger WHERE id = ?", id);
+  if (!m) return undefined;
+  const items = rows<{ kind: string; item_id: number }>("SELECT kind, item_id FROM messenger_item WHERE messenger_id = ? ORDER BY rowid", id);
+  const of = (kind: string) => items.filter((i) => i.kind === kind).map((i) => i.item_id);
+  return {
+    ...DEFAULT_MESSENGER,
+    enabled: !!m.enabled, name: m.name, description: m.description ?? "", instructions: m.instructions ?? "",
+    chats: rows<{ chat_id: string; name: string | null }>("SELECT chat_id, name FROM messenger_chat WHERE messenger_id = ? ORDER BY id", id).map((c) => ({ id: c.chat_id, name: c.name ?? undefined })),
+    resourceIds: of("resource"), reportIds: of("report"), datasetIds: of("dataset"),
+    maxPerHour: m.max_per_hour, checkSeconds: m.check_seconds, mode: m.mode, audience: m.audience,
+    capabilities: { dax: !!m.can_dax, gif: !!m.can_gif, excel: !!m.can_excel, powerpoint: !!m.can_powerpoint, powerbi: !!m.can_powerbi },
+  };
+}
+
+/** Writes an assistant's settings to its rows. */
+function writeConfig(id: number, c: TeamsConfig) {
+  const b = (v: boolean) => (v ? 1 : 0);
+  sqlite.transaction(() => {
+    run("UPDATE messenger SET name = ?, description = ?, instructions = ?, enabled = ?, mode = ?, audience = ?, max_per_hour = ?, check_seconds = ?, can_dax = ?, can_gif = ?, can_excel = ?, can_powerpoint = ?, can_powerbi = ? WHERE id = ?",
+      c.name, c.description, c.instructions, b(c.enabled), c.mode, c.audience, c.maxPerHour, c.checkSeconds, b(c.capabilities.dax), b(c.capabilities.gif), b(c.capabilities.excel), b(c.capabilities.powerpoint), b(c.capabilities.powerbi), id);
+    run("DELETE FROM messenger_chat WHERE messenger_id = ?", id);
+    for (const chat of c.chats) run("INSERT INTO messenger_chat (messenger_id, chat_id, name) VALUES (?, ?, ?)", id, chat.id, chat.name ?? null);
+    run("DELETE FROM messenger_item WHERE messenger_id = ?", id);
+    for (const [kind, ids] of [["resource", c.resourceIds], ["report", c.reportIds], ["dataset", c.datasetIds]] as const)
+      for (const i of new Set(ids)) run("INSERT INTO messenger_item (messenger_id, kind, item_id) VALUES (?, ?, ?)", id, kind, i);
+  })();
+}
+
+/* --------------------------------- What happened (file) --------------------------------- */
+
+let loading: Promise<void> | undefined;
+let savedStates: Record<string, Partial<State>> = {};
+let persistence: Promise<void> = Promise.resolve();
+async function load() {
+  loading ??= (async () => {
+    const f = Bun.file(FILE);
+    if (await f.exists()) {
+      const saved = await f.json() as { account?: Account; states?: Record<string, Partial<State>> };
+      savedAccount = saved.account;
+      savedStates = saved.states ?? {};
+    }
+    syncBots();
+  })().catch((e) => { loading = undefined; throw e; });
+  return loading;
+}
+/** The bots follow the rows: one per messenger, its settings taken again when they changed. */
+function syncBots() {
+  const list = rows<{ id: number; owner_id: number }>("SELECT id, owner_id FROM messenger WHERE owner_id IS NOT NULL");
+  for (const id of [...bots.keys()]) if (!list.some((m) => String(m.id) === id)) bots.delete(id);
+  for (const m of list) {
+    const config = readConfig(m.id)!;
+    const b = bots.get(String(m.id));
+    if (b) void b.adopt(config).catch((e) => console.error("Messenger settings not taken:", e));
+    else bots.set(String(m.id), makeBot(String(m.id), m.owner_id, config, savedStates[String(m.id)]));
+  }
+}
+/** The rows of the assistants changed (in SQL, in the app): the bots take them. */
+export async function reloadMessengers() {
+  await load();
+  syncBots();
+}
+async function persistAll() {
+  const write = async () => {
+    await mkdir(DATA_DIR, { recursive: true });
+    const tmp = `${FILE}.${crypto.randomUUID()}.tmp`;
+    for (const b of bots.values()) savedStates[b.data().id] = b.data().state;
+    const text = JSON.stringify({ account: savedAccount, states: savedStates }, null, 1);
+    try {
+      await Bun.write(tmp, text);
+      // Windows refuses the rename while another program (antivirus, editor) holds the file: tried again, then written in place.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(tmp, FILE);
+          break;
+        } catch (e) {
+          if (!/^(EPERM|EBUSY|EACCES)$/.test((e as { code?: string }).code ?? "")) throw e;
+          if (attempt >= 4) {
+            await Bun.write(FILE, text);
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+        }
+      }
+    } finally { await rm(tmp, { force: true }); }
+  };
+  const next = persistence.then(write, write);
+  persistence = next.catch(() => undefined);
+  return next;
+}
+const wasSent = (id: string) => [...bots.values()].some((b) => b.sent(id));
+/** One of the user's assistants (another user's is not found). */
+async function bot(id: string | number, userId: number) {
+  await load();
+  const b = bots.get(String(id));
+  if (!b || b.ownerId !== userId) throw Object.assign(new Error("Messenger not found."), { status: 404 });
+  return b;
+}
+export async function listTeams(userId: number) { await load(); return Promise.all([...bots.values()].filter((b) => b.ownerId === userId).map((b) => b.status())); }
+export async function createTeams(userId: number) {
+  await load();
+  const names = new Set(rows<{ name: string }>("SELECT name FROM messenger WHERE owner_id = ?", userId).map((m) => m.name.toLocaleLowerCase()));
+  let name = DEFAULT_MESSENGER.name;
+  for (let number = 2; names.has(name.toLocaleLowerCase()); number++) name = `${DEFAULT_MESSENGER.name} ${number}`;
+  const { id } = row<{ id: number }>("INSERT INTO messenger (owner_id, name, description) VALUES (?, ?, ?) RETURNING id", userId, name, DEFAULT_MESSENGER.description)!;
+  syncBots();
+  return bots.get(String(id))!.status();
+}
+export async function deleteTeams(id: string | number, userId: number) {
+  await bot(id, userId);
+  run("DELETE FROM messenger WHERE id = ?", Number(id));
+  syncBots();
+  delete savedStates[String(id)];
+  await persistAll();
+}
+export const teamsStatus = async (id: string | number, userId: number) => (await bot(id, userId)).status();
+export const teamsHistory = async (id: string | number, userId: number) => (await bot(id, userId)).history();
+export const resetTeamsLimit = async (id: string | number, userId: number) => (await bot(id, userId)).resetLimit();
+export const updateTeams = async (patch: Partial<TeamsConfig>, id: string | number, userId: number) => (await bot(id, userId)).update(patch);
+export const setTeamsChat = async (link: string, id: string | number, userId: number) => { const b = await bot(id, userId); return asUser(userId, () => b.setChat(link)); };
+export const removeTeamsChat = async (chat: string, id: string | number, userId: number) => (await bot(id, userId)).removeChat(chat);
+export const teamsMessages = async (id: string | number, userId: number, chatId?: string) => { const b = await bot(id, userId); return asUser(userId, () => b.messages(chatId)); };
+export const teamsTick = async (id: string | number, userId: number) => (await bot(id, userId)).tick();
 let timer: ReturnType<typeof setInterval> | undefined;
-/** Watches the chat every 4 seconds while the server runs (when switched on). */
+let renewals: ReturnType<typeof setInterval> | undefined;
+/** The GIFs of the messages sent stay visible: their public links (capped at 30 days by the tenant) renewed every 12 hours. */
+async function renewGifs() {
+  await load();
+  if (![...bots.values()].some((b) => b.data().config.capabilities.gif)) return;
+  const n = await renewGifLinks();
+  if (n) console.log(`Messenger: ${n} GIF link(s) renewed.`);
+}
 export function startTeams() {
-  timer ??= setInterval(() => void teamsTick(), 4000);
+  timer ??= setInterval(() => { void load().then(() => bots.forEach((b) => b.scheduled())).catch((e) => console.error("Messenger load failed:", e)); }, 1000);
   timer.unref?.();
+  if (!renewals) {
+    const run = () => void renewGifs().catch((e) => console.error("GIF links could not be renewed:", e instanceof Error ? e.message : e));
+    setTimeout(run, 60_000).unref?.();
+    renewals = setInterval(run, 12 * 3600_000);
+    renewals.unref?.();
+  }
 }

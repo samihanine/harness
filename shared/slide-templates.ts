@@ -1,6 +1,6 @@
 /**
- * The templates a new browser starts with: the company's look (Century Gothic, gold, navy; its photos and logo
- * in assets/template). Copied into the browser's templates, then free to change, duplicate or replace.
+ * The layouts the app starts with (built in, public): the company's look (Century Gothic, gold, navy; its photos and logo
+ * in assets/template). Put in the database once (server/db/index.ts); duplicated and changed from there.
  */
 import type { Element, Template } from "./slides";
 

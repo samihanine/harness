@@ -16,7 +16,7 @@ function Home() {
     <div className="h-full overflow-auto rounded-3xl border bg-card">
       <div className="mx-auto flex max-w-6xl flex-col gap-8 px-8 py-10">
         <div>
-          <h1 className="text-[34px] font-light tracking-tight">Hub</h1>
+          <h1 className="text-[34px] font-light tracking-tight">Assistant</h1>
           <p className="mt-1 text-[15px] text-muted-foreground">Power BI, Excel analyses and PowerPoint, with assistants that explore, ask, then act.</p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">

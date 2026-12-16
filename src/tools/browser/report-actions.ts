@@ -6,6 +6,7 @@
 import type * as PbiClient from "powerbi-client";
 import type { BrowserActions } from "@/lib/chat";
 import { powerbi, type Report } from "@/features/powerbi/embed";
+import { pbiFilters } from "@shared/links";
 
 type Visual = PbiClient.VisualDescriptor;
 type Target = { table: string; column?: string; measure?: string; hierarchy?: string; hierarchyLevel?: string };
@@ -79,6 +80,40 @@ export function reportActions(report: () => Report | undefined, ready: () => Pro
       }
       return out;
     },
+    /** The view as rows (report_state): the page, each slicer's selection, the report's and the page's filters. */
+    "report.view": async () => {
+      const r = await need();
+      const { page } = await currentPage(r);
+      const visuals = await page.getVisuals();
+      const asRow = (f: any) => {
+        const t = fieldOf(Array.isArray(f.target) ? f.target[0] : f.target);
+        if (f.hierarchyData) {
+          const paths: unknown[][] = [];
+          const walk = (nodes: any[], at: unknown[]) => nodes.forEach((n) => (n.children?.length ? walk(n.children, [...at, n.value]) : paths.push([...at, n.value])));
+          walk(f.hierarchyData, []);
+          return { ...t, operator: "in", values: paths };
+        }
+        if (f.values) return { ...t, operator: f.operator === "NotIn" ? "not in" : "in", values: f.values };
+        if (f.conditions?.length === 2 && f.conditions[0].operator === "GreaterThanOrEqual" && f.conditions[1].operator === "LessThanOrEqual") return { ...t, operator: "between", values: [f.conditions[0].value, f.conditions[1].value] };
+        const op: Record<string, string> = { GreaterThan: ">", GreaterThanOrEqual: ">=", LessThan: "<", LessThanOrEqual: "<=", Is: "=", IsNot: "<>", Contains: "contains" };
+        if (f.conditions?.length === 1) return { ...t, operator: op[f.conditions[0].operator] ?? "=", values: [f.conditions[0].value] };
+        return undefined;
+      };
+      const slicers = await Promise.all(
+        visuals.filter((v) => v.type === "slicer" || v.type === "advancedSlicerVisual").map(async (v) => {
+          const s = await v.getSlicerState().catch(() => null);
+          const selected = active(s?.filters ?? []).map(asRow).filter(Boolean)[0];
+          const t = fieldOf((s?.targets ?? [])[0] as Target);
+          return { visual_name: v.name, title: v.title || undefined, table: t.table, column: t.column, operator: selected?.operator ?? "in", values: selected?.values ?? [] };
+        }),
+      );
+      return {
+        page_name: page.name,
+        slicers,
+        page: active(await page.getFilters().catch(() => [])).map(asRow).filter(Boolean),
+        report: active(await r.getFilters().catch(() => [])).map(asRow).filter(Boolean),
+      };
+    },
     "report.bookmark": async () => (await (await need()).bookmarksManager.capture()).state,
     "report.setSlicer": async ({ name, values, range, clear, hierarchy, fallback }: { name: string; values?: unknown[]; range?: { from?: unknown; to?: unknown }; clear?: boolean; hierarchy?: unknown[]; fallback?: { table: string; column: string; range?: { from?: unknown; to?: unknown }; values?: unknown[] } }) => {
       const r = await need();
@@ -124,13 +159,13 @@ export function reportActions(report: () => Report | undefined, ready: () => Pro
         return { ok: true, note: `The slicer refused the selection (${why}): it was cleared and the same selection applied as a page filter on '${t.table}'[${t.column}] (the slicer shows everything; the page filter does the filtering).` };
       }
     },
-    "report.setFilter": async ({ table, column, values, clear, level }: { table: string; column: string; values: unknown[]; clear?: boolean; level: "page" | "report" }) => {
+    "report.setFilter": async ({ table, column, values, operator, clear, level }: { table: string; column: string; values: unknown[]; operator?: string; clear?: boolean; level: "page" | "report" }) => {
       const r = await need();
       const { pbi } = await powerbi();
       const host = level === "report" ? r : (await currentPage(r)).page;
       const current = (await host.getFilters()) as any[];
       const others = current.filter((f) => !(f.target?.table === table && f.target?.column === column));
-      const next = clear ? others : [...others, { $schema: "http://powerbi.com/product/schema#basic", target: { table, column }, operator: "In", values, filterType: pbi.models.FilterType.Basic }];
+      const next = clear ? others : [...others, ...pbiFilters([{ table, column, operator: operator ?? "in", values }])];
       await host.updateFilters(pbi.models.FiltersOperations.ReplaceAll, next as never);
     },
     "report.setPage": async ({ page }: { page: string }) => {

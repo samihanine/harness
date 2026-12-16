@@ -1,0 +1,95 @@
+{
+  "name": "Dior | Distribution Dashboard",
+  "dataColors": [
+    "#BFAE70",
+    "#E7DDB9",
+    "#111111",
+    "#8D8D8D",
+    "#D2C28E",
+    "#F1EBD7",
+    "#6E6E6E",
+    "#A99B73"
+  ],
+  "background": "#FBFAF7",
+  "foreground": "#111111",
+  "tableAccent": "#BFAE70",
+  "good": "#738A71",
+  "neutral": "#BFAE70",
+  "bad": "#B46A63",
+  "minimum": "#E7DDB9",
+  "center": "#D2C28E",
+  "maximum": "#BFAE70",
+  "null": "#E5E5E5",
+  "textClasses": {
+    "title": {
+      "fontFace": "DIN",
+      "fontSize": 15,
+      "color": "#111111"
+    },
+    "header": {
+      "fontFace": "DIN",
+      "fontSize": 11,
+      "color": "#111111"
+    },
+    "callout": {
+      "fontFace": "Segoe UI",
+      "fontSize": 25,
+      "color": "#111111"
+    },
+    "label": {
+      "fontFace": "Segoe UI",
+      "fontSize": 10,
+      "color": "#555555"
+    }
+  },
+  "visualStyles": {
+    "*": {
+      "*": {
+        "background": [
+          {
+            "show": true,
+            "color": {
+              "solid": {
+                "color": "#FFFFFF"
+              }
+            },
+            "transparency": 0
+          }
+        ],
+        "border": [
+          {
+            "show": false
+          }
+        ],
+        "title": [
+          {
+            "show": true,
+            "fontFamily": "DIN",
+            "fontSize": 15,
+            "fontColor": {
+              "solid": {
+                "color": "#111111"
+              }
+            },
+            "alignment": "center",
+            "bold": true
+          }
+        ]
+      }
+    },
+    "page": {
+      "*": {
+        "background": [
+          {
+            "color": {
+              "solid": {
+                "color": "#FBFAF7"
+              }
+            },
+            "transparency": 14
+          }
+        ]
+      }
+    }
+  }
+}

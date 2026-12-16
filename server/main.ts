@@ -1,37 +1,47 @@
 /**
- * The Hub server (Bun): serves the app and its API. The AI is called from here, with the screen's tools;
- * Microsoft (Power BI, Fabric, Graph) and Confluence are called from here with the user's sign-in and keys,
- * which never reach the browser (except the Power BI token the embeds need).
+ * The Assistant server (Bun): serves the app and its API. The state is one SQLite database (server/db); the AI is
+ * called from here with the screen's tools; Microsoft (Power BI, Fabric, Graph) is called from here with each user's
+ * sign-in, which never reaches the browser (except the Power BI token the embeds need).
  *
  *   bun server/main.ts            API on PORT (default 3301; `bun dev` puts Vite in front on 3300)
  *   bun run build && bun server/main.ts --prod   the built app and the API on one port
  *
  * It listens on 127.0.0.1 and refuses requests from another site (CSRF, DNS rebinding). HOST and
- * HUB_ALLOWED_HOSTS open it to a network (no user accounts yet: one Microsoft sign-in for all).
+ * HUB_ALLOWED_HOSTS open it to a network: each browser session signs in with its own Microsoft account.
  */
 import type { ChatEvent, ChatRequest, SettingsPatch } from "@shared/types";
 import { authStatus, embedToken, signIn, signOut } from "./ms/auth";
-import { pbi, scope } from "./ms/api";
 import { browserResult, forgetConversation, runChat } from "./agent/run";
 import { cleanFiles, fileInfo, readStoredFile, saveFile } from "./files";
-import { folderIdOf, publicSettings, resetSettings, settings, updateSettings } from "./settings";
+import { publicSettings, resetSettings, settings, updateSettings } from "./settings";
 import { modelsOf, providerFor } from "./llm";
-import { projectsList } from "./projects";
-import { saveGif, startTeams, teamsChats, teamsStatus, updateTeams, type TeamsConfig } from "./teams/bot";
+import { AuthError } from "./llm/types";
+import { createTeams, deleteTeams, listTeams, removeTeamsChat, resetTeamsLimit, setTeamsChat, startTeams, teamsHistory, teamsMessages, teamsStatus, updateTeams, type TeamsConfig } from "./teams/bot";
 import { deckPdf, deckPptx, powerbiPicture } from "./slides/render";
+import { zonesWithErrors } from "./slides/zones";
+import { layoutMedia, layoutTemplate, presentationDeck } from "./presenter/deck";
 import { parseLink } from "@shared/links";
-import type { Template } from "@shared/slides";
-import { addFileSheets, closeSession, createWorkbook, ensureConnections, workbookBytes } from "./workbook/excel";
-import { sheetHtml, sheetPreview } from "./workbook/preview";
-import { forgetPbixCopy, importPbix, pbixInfo, pbixWithDefinition } from "./pbi/pbix";
-import { resolveDataset, resolveReport } from "./pbi/resolve";
-import { addToLibrary, changeLibrary, library, removeFromLibrary } from "./library";
-import { datasetCatalog, discoverDataset, discoverReport, reportCatalog } from "./pbi/catalog";
-import { reportStructure } from "./pbi/report-structure";
-import { modelInfo } from "./pbi/models";
-import { folderChildren, listPages } from "./confluence";
+import { resolveReport } from "./pbi/resolve";
+import { datasetCatalog, reportCatalog } from "./pbi/catalog";
 import { closeBrowser, warmReport } from "./capture/browser";
 import { hasApp, staticFile } from "./static";
+import { withSession } from "./session";
+import { asUser, currentUserId, row, rows, run } from "./db";
+import { deleteRow, exportAll, insertRow, readTable, updateRow } from "./routes/db";
+import { TABLES } from "./db/sql";
+import { addDataset, refreshDataset } from "./library/datasets";
+import { addReport, readReport } from "./library/reports";
+import { addResource, refreshResource } from "./library/resources";
+import { createPbixReport } from "./library/builder";
+import { reportPbix, reportStatus } from "./elements/report";
+import { analysisXlsx } from "./analysis/xlsx";
+import { tableData } from "./analysis/compute";
+import { importFile } from "./analysis/sources";
+// The elements' hooks (files and Power BI follow their rows).
+import "./elements/presentation";
+import "./elements/analysis";
+import "./elements/library";
+import "./trainer/view";
 
 /** Production: the built app is served too (always in the executable, which embeds it). */
 const PROD = process.argv.includes("--prod") || process.env.NODE_ENV === "production" || (!process.argv[1]?.endsWith(".ts") && hasApp());
@@ -52,7 +62,7 @@ const fail = (e: unknown, status = 500) => json({ error: e instanceof Error ? e.
 const ref = (u: URL) => ({ id: u.searchParams.get("id") ?? "", groupId: u.searchParams.get("groupId") || undefined, appId: u.searchParams.get("appId") || undefined });
 const GUID = /^[0-9a-f-]{36}$/i;
 
-function chat(req: Request) {
+function chat(req: Request, userId: number) {
   return req.json().then((body: ChatRequest) => {
     const abort = new AbortController();
     req.signal.addEventListener("abort", () => abort.abort());
@@ -66,7 +76,7 @@ function chat(req: Request) {
         // A comment every 15 s keeps proxies from closing a long silent turn.
         const ping = setInterval(() => !closed && controller.enqueue(enc.encode(": ping\n\n")), 15_000);
         try {
-          await runChat(body, emit, abort.signal);
+          await asUser(userId, () => runChat(body, emit, abort.signal));
         } catch (e) {
           emit({ type: "error", error: e instanceof Error ? e.message : String(e) });
         } finally {
@@ -85,18 +95,25 @@ function chat(req: Request) {
   });
 }
 
-async function api(req: Request, url: URL): Promise<Response> {
+const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const download = (data: Uint8Array, type: string, name: string) =>
+  new Response(data as unknown as BodyInit, { headers: { "Content-Type": type, "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, "Cache-Control": "no-store" } });
+const nameOf = (table: string, id: number) => row<{ name: string }>(`SELECT name FROM ${table} WHERE id = ? AND (public = 1 OR owner_id = ?)`, id, currentUserId())?.name ?? (() => { throw Object.assign(new Error(`No ${table} ${id}`), { status: 404 }); })();
+const titleOf = (table: string, id: number) => row<{ title: string }>(`SELECT title FROM ${table} WHERE id = ? AND owner_id = ?`, id, currentUserId())?.title ?? (() => { throw Object.assign(new Error(`No ${table} ${id}`), { status: 404 }); })();
+const safe = (s: string) => s.replace(/[\\/:*?"<>|]+/g, " ").trim() || "file";
+
+async function api(req: Request, url: URL, sessionId: string): Promise<Response> {
   const p = url.pathname;
   const m = req.method;
-  // Auth (Microsoft)
-  if (p === "/api/auth" && m === "GET") return json(await authStatus());
-  if (p === "/api/auth/sign-in" && m === "POST") return json(await signIn());
-  if (p === "/api/auth/sign-out" && m === "POST") return (await signOut(), json({ ok: true }));
-  if (p === "/api/embed-token" && m === "GET") return json(await embedToken());
-  // Settings
+  // Auth (Microsoft): each browser session signs in with its account.
+  if (p === "/api/auth" && m === "GET") return json(await authStatus(sessionId));
+  if (p === "/api/auth/sign-in" && m === "POST") return json(await signIn(sessionId));
+  if (p === "/api/auth/sign-out" && m === "POST") return (signOut(sessionId), json({ ok: true }));
+  // Settings (the server's, shared by its users)
   if (p === "/api/settings" && m === "GET") return json({ ...(await publicSettings()), models: modelsOf((await settings()).ai.provider) });
   if (p === "/api/settings/reset" && m === "POST") {
-    const s = await resetSettings(((await req.json()) as { part: "general" | "ai" | "powerbi" | "confluence" }).part);
+    const s = await resetSettings(((await req.json()) as { part: "general" | "ai" | "powerbi" }).part);
     return json({ ...s, models: modelsOf((await settings()).ai.provider) });
   }
   if (p === "/api/settings/test-ai" && m === "POST") {
@@ -116,13 +133,48 @@ async function api(req: Request, url: URL): Promise<Response> {
     const s = await updateSettings((await req.json()) as SettingsPatch);
     return json({ ...s, models: modelsOf((await settings()).ai.provider) });
   }
+  // MAIA web as an OpenAI-style API (tools, images, files): server/llm/maia-web.ts
+  if (p === "/api/maia-web/v1/chat/completions" && m === "POST") {
+    const { maiaWebCredentials } = await import("./settings");
+    const { chatCompletions } = await import("./llm/maia-web");
+    const creds = maiaWebCredentials(await settings());
+    if (!creds) return json({ error: { message: "No MAIA web tokens: paste them in Settings › AI." } }, 401);
+    try {
+      return json(await chatCompletions(creds, await req.json(), { signal: req.signal }));
+    } catch (e) {
+      return json({ error: { message: e instanceof Error ? e.message : String(e) } }, e instanceof AuthError ? 401 : 502);
+    }
+  }
+  // Everything below is the signed-in user's.
+  const userId = currentUserId();
+  if (p === "/api/embed-token" && m === "GET") return json(await embedToken());
   // Chat
-  if (p === "/api/chat" && m === "POST") return chat(req);
+  if (p === "/api/chat" && m === "POST") return chat(req, userId);
   if (p === "/api/chat/tool-result" && m === "POST") {
     const b = (await req.json()) as { callId: string; result?: unknown; error?: string };
     return json({ ok: browserResult(b.callId, b.result, b.error) });
   }
   if (p.startsWith("/api/chat/") && m === "DELETE") return json({ ok: forgetConversation(p.split("/")[3]) });
+  // Conversations: the history of each screen, their messages (the answers kept in the database), rating, comment.
+  if (p === "/api/conversations" && m === "GET") {
+    const screen = url.searchParams.get("screen");
+    return json(rows(`SELECT id, screen, item_kind, item_id, title, rating, comment, inspirations, resources, created_at, updated_at FROM conversation WHERE owner_id = ?${screen ? " AND screen = ?" : ""} ORDER BY updated_at DESC LIMIT 500`, userId, ...(screen ? [screen] : [])));
+  }
+  const conv = p.match(/^\/api\/conversations\/([\w-]+)$/);
+  if (conv) {
+    const c = row<Record<string, unknown>>("SELECT * FROM conversation WHERE id = ? AND owner_id = ?", conv[1], userId);
+    if (!c) return fail("No such conversation", 404);
+    if (m === "GET") {
+      const items = rows<{ role: string; text: string; data: string | null }>("SELECT role, text, data FROM message WHERE conversation_id = ? ORDER BY position", conv[1]);
+      return json({ ...c, items: items.map((i) => (i.data ? JSON.parse(i.data) : { kind: i.role, text: i.text })) });
+    }
+    if (m === "PATCH") {
+      const b = (await req.json()) as { title?: string; rating?: string | null; comment?: string | null; view?: string | null };
+      for (const k of ["title", "rating", "comment", "view"] as const) if (k in b) run(`UPDATE conversation SET ${k} = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, b[k] ?? null, conv[1]);
+      return json({ ok: true });
+    }
+    if (m === "DELETE") return (run("DELETE FROM conversation WHERE id = ?", conv[1]), forgetConversation(conv[1]), json({ ok: true }));
+  }
   // Files
   if (p === "/api/files" && m === "POST") {
     const form = await req.formData();
@@ -139,6 +191,42 @@ async function api(req: Request, url: URL): Promise<Response> {
     const inline = f.type.startsWith("image/") || url.searchParams.has("inline");
     return new Response(data as unknown as BodyInit, { headers: { "Content-Type": f.type, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.name)}`, "Cache-Control": "private, max-age=86400" } });
   }
+  // The database: the Library's grid (each table as the user may see it), edited as the AI does (server/routes/db.ts).
+  if (p === "/api/library/export" && m === "GET") return new Response(JSON.stringify(exportAll(), null, 2), { headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="assistant-export.json"` } });
+  if (p === "/api/db" && m === "GET") return json(Object.keys(TABLES).filter((t) => t !== "user"));
+  const grid = p.match(/^\/api\/db\/(\w+)(?:\/(\d+))?$/);
+  if (grid) {
+    const [, table, id] = grid;
+    if (m === "GET" && !id) {
+      const where: Record<string, string> = {};
+      for (const [k, v] of url.searchParams) if (!["search", "limit", "offset"].includes(k)) where[k] = v;
+      return json(await readTable(table, { where, search: url.searchParams.get("search") ?? undefined, limit: Number(url.searchParams.get("limit")) || undefined, offset: Number(url.searchParams.get("offset")) || undefined }));
+    }
+    if (m === "POST" && !id) return json(await insertRow(table, (await req.json()) as Record<string, unknown>));
+    if (m === "PATCH" && id) return json(await updateRow(table, id, (await req.json()) as Record<string, unknown>));
+    if (m === "DELETE" && id) return json(await deleteRow(table, id));
+  }
+  // The library: semantic models, reports and documents added by their link, read again on demand.
+  if (p === "/api/library/datasets" && m === "POST") {
+    const b = (await req.json()) as { link: string; description?: string; public?: boolean };
+    return json({ id: await addDataset(b.link, b) });
+  }
+  if (p === "/api/library/reports" && m === "POST") {
+    const b = (await req.json()) as { link: string; description?: string; public?: boolean };
+    return json({ id: await addReport(b.link, b) });
+  }
+  if (p === "/api/library/resources" && m === "POST") {
+    const b = (await req.json()) as { url: string; description?: string; public?: boolean };
+    return json({ ids: await addResource(b.url, b) });
+  }
+  const refresh = p.match(/^\/api\/library\/(dataset|report|resource)s\/(\d+)\/refresh$/);
+  if (refresh && m === "POST") {
+    const id = Number(refresh[2]);
+    if (refresh[1] === "dataset") await refreshDataset(id);
+    else if (refresh[1] === "report") await readReport(id);
+    else await refreshResource(id, true);
+    return json({ ok: true });
+  }
   // Power BI
   if (p === "/api/powerbi/reports") return json(await reportCatalog());
   if (p === "/api/powerbi/datasets") return json(await datasetCatalog());
@@ -146,12 +234,6 @@ async function api(req: Request, url: URL): Promise<Response> {
     const r = ref(url);
     if (!GUID.test(r.id)) return fail("Bad report id", 400);
     return json(await resolveReport(r));
-  }
-  if (p === "/api/powerbi/dataset") {
-    // A model from a link (also an app's): its name and workspace.
-    const r = ref(url);
-    if (!GUID.test(r.id)) return fail("Bad model id", 400);
-    return json(await resolveDataset(r));
   }
   if (p === "/api/powerbi/test") {
     const t = Date.now();
@@ -164,91 +246,73 @@ async function api(req: Request, url: URL): Promise<Response> {
     if (GUID.test(b.id)) warmReport(b);
     return json({ ok: true });
   }
-  if (p === "/api/powerbi/report-structure") return json(await reportStructure(ref(url), url.searchParams.get("detail") === "full" ? "full" : "summary", true));
-  if (p === "/api/powerbi/model") {
-    const r = ref(url);
-    return json(await modelInfo(r, url.searchParams.has("fresh")));
-  }
   if (p === "/api/dax" && m === "POST") {
-    const b = (await req.json()) as { id: string; groupId?: string; query: string };
+    // The DAX console: a query on a library model (the app's limits apply).
+    const b = (await req.json()) as { datasetId: number; query: string };
+    const d = row<{ pbi_id: string; workspace_id: string | null }>("SELECT pbi_id, workspace_id FROM dataset WHERE id = ? AND (public = 1 OR owner_id = ?)", b.datasetId, userId);
+    if (!d) return fail("No such semantic model", 404);
     const { dax } = await import("./pbi/dax");
-    return json([...(await dax({ id: b.id, groupId: b.groupId }, b.query))]);
+    return json([...(await dax({ id: d.pbi_id, groupId: d.workspace_id ?? undefined }, b.query))]);
   }
-
-  // Data Scientist: the analysis's workbook in OneDrive (Excel computes it), shown as HTML, downloaded as is.
-  if (p === "/api/workbook/create" && m === "POST") {
-    const b = (await req.json()) as { key: string; title: string };
-    return json(await createWorkbook(b.key, b.title));
-  }
-  if (p === "/api/workbook/preview" && m === "GET") {
-    const preview = await sheetPreview(url.searchParams.get("itemId") ?? "", url.searchParams.get("sheet") ?? undefined);
-    return json({ sheets: preview.sheets, sheet: preview.sheet, total: preview.total, shown: { rows: preview.cells.length, cols: preview.widths.length }, html: sheetHtml(preview) });
-  }
-  if (p === "/api/workbook/connect" && m === "POST") {
-    const b = (await req.json()) as { itemId: string; models: { id: string; name: string }[] };
-    return json({ connections: await ensureConnections(b.itemId, b.models) });
-  }
-  if (p === "/api/workbook/add-file" && m === "POST") {
-    const b = (await req.json()) as { itemId: string; fileId: string };
-    const f = await readStoredFile(b.fileId);
-    return json({ sheets: await addFileSheets(b.itemId, { name: f.ref.name, data: f.data }) });
-  }
-  if (p === "/api/workbook/download" && m === "GET") {
-    const id = url.searchParams.get("itemId") ?? "";
-    await closeSession(id);
-    return new Response((await workbookBytes(id)) as unknown as BodyInit, { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } });
-  }
-  // Teams: the assistant of one chat (settings, its activity, the user's chats, the mascot's GIFs made by the app).
-  if (p === "/api/teams" && m === "GET") return json(await teamsStatus());
-  if (p === "/api/teams" && m === "POST") return json(await updateTeams((await req.json()) as Partial<TeamsConfig>));
-  if (p === "/api/teams/chats" && m === "GET") return json(await teamsChats());
-  if (p.startsWith("/api/teams/gif/") && m === "POST") return json((await saveGif(p.split("/").pop()!, new Uint8Array(await req.arrayBuffer())), { ok: true }));
-  // Builder: a dropped .pbix imported privately (My workspace) to be shown and changed; downloaded with its changes.
-  if (p === "/api/pbix/open" && m === "POST") {
-    const b = (await req.json()) as { fileId: string; name: string; key: string };
+  // Builder: a dropped .pbix becomes the user's report (imported privately in their My workspace), downloaded from its rows.
+  if (p === "/api/builder/reports" && m === "POST") {
+    const b = (await req.json()) as { fileId: string; name: string; description?: string };
     const data = (await readStoredFile(b.fileId)).data;
-    const info = await pbixInfo(data);
-    const copy = await importPbix(data, `[Hub] ${b.name.replace(/\.pbix$/i, "")} · ${b.key.slice(0, 6)}`);
-    return json({ ...info, ...copy });
+    return json({ id: await createPbixReport(new Uint8Array(data), b.name.replace(/\.pbix$/i, ""), { description: b.description }) });
   }
-  if (p === "/api/pbix/save" && m === "POST") {
-    // The dropped file with the copy's current definition: downloaded, and kept as the item's latest version.
-    const b = (await req.json()) as { fileId: string; reportId: string; name: string };
-    const out = await pbixWithDefinition((await readStoredFile(b.fileId)).data, { id: b.reportId });
-    return json(await saveFile(Buffer.from(out), b.name.endsWith(".pbix") ? b.name : `${b.name}.pbix`, "application/octet-stream"));
+  const rep = p.match(/^\/api\/reports\/(\d+)\/(pbix|status)$/);
+  if (rep && m === "GET") {
+    const id = Number(rep[1]);
+    const name = nameOf("report", id);
+    if (rep[2] === "status") return json(reportStatus(id));
+    return download(await reportPbix(id), "application/octet-stream", `${safe(name)}.pbix`);
   }
-  if (p === "/api/pbix/forget" && m === "POST") return json((await forgetPbixCopy(((await req.json()) as { reportId: string }).reportId), { ok: true }));
-  // Confluence: projects (sub-folders of the projects folder) and the catalog of reports and models (a page each).
-  if (p === "/api/projects" && m === "GET") return json(await projectsList(url.searchParams.get("refresh") ?? undefined));
-  if (p === "/api/confluence/test" && m === "POST") {
-    const { folderId } = (await req.json()) as { folderId: string };
-    const children = await folderChildren(folderIdOf(folderId));
-    return json({ ok: true, text: `${children.length} items: ${children.slice(0, 6).map((x) => x.title).join(", ")}${children.length > 6 ? "…" : ""}` });
+  // Data Scientist: the analysis's tables computed (DAX or SQL), a file's sheet imported, the workbook with CUBE formulas.
+  const ana = p.match(/^\/api\/analyses\/(\d+)\/(import|xlsx)$/);
+  if (ana) {
+    const id = Number(ana[1]);
+    const name = titleOf("analysis", id);
+    if (ana[2] === "import" && m === "POST") {
+      const b = (await req.json()) as { fileId: string; sheet?: string };
+      return json(await importFile(id, b.fileId, b.sheet));
+    }
+    if (ana[2] === "xlsx" && m === "GET") return download(await analysisXlsx(id), XLSX, `${safe(name)}.xlsx`);
   }
-  const lib = p.match(/^\/api\/library\/(report|dataset)(?:\/(\d+))?$/);
-  if (lib) {
-    const kind = lib[1] as "report" | "dataset";
-    if (m === "GET") return json(await library(kind, url.searchParams.get("fresh") === "1"));
-    if (m === "POST" && !lib[2]) return json(await addToLibrary(kind, (await req.json()) as { link: string; description?: string }));
-    if (m === "PATCH" && lib[2]) return json(await changeLibrary(kind, lib[2], (await req.json()) as { name?: string; description?: string }));
-    if (m === "DELETE" && lib[2]) return json(await removeFromLibrary(kind, lib[2]));
+  const tab = p.match(/^\/api\/analysis-tables\/(\d+)\/data$/);
+  if (tab && m === "GET") return json(await tableData(Number(tab[1]), url.searchParams.has("fresh")));
+  // Presenter: a presentation's rows as markdown × templates, drawn as the app draws them (PDF) or as a native PowerPoint.
+  const pres = p.match(/^\/api\/presentations\/(\d+)\/(deck|pptx|pdf)$/);
+  if (pres && m === "GET") {
+    const id = Number(pres[1]);
+    const name = titleOf("presentation", id);
+    const deck = presentationDeck(id, { withHidden: pres[2] === "deck" });
+    if (pres[2] === "deck") return json(deck);
+    if (pres[2] === "pptx") return download(await deckPptx(deck.markdown, deck.templates, name), PPTX, `${safe(name)}.pptx`);
+    return download(await deckPdf(deck.markdown, deck.templates), "application/pdf", `${safe(name)}.pdf`);
   }
-  // Presenter: templates × markdown, drawn as the app draws them (pictures, PDF) or as a native PowerPoint.
+  if (p === "/api/layouts" && m === "GET") {
+    // Every layout the user may use, as the engine draws them (`L<id>`, the keys of the decks), favorites first.
+    const list = rows<{ id: number; key: string }>("SELECT id, key FROM layout WHERE public = 1 OR owner_id = ? ORDER BY favorite DESC, name", userId);
+    return json(list.map((l) => { const t = layoutTemplate(l.id); return t && { ...t, id: `L${l.id}`, rowId: l.id, key: l.key }; }).filter(Boolean));
+  }
   if (p.startsWith("/api/assets/template/") && m === "GET") {
     const f = staticFile(`assets/template/${p.split("/").pop()!.replace(/[^\w.-]/g, "")}`);
     return f ? new Response(f, { headers: { "Cache-Control": "max-age=86400" } }) : fail("No such picture", 404);
   }
+  if (p.startsWith("/api/layouts/media/") && m === "GET") {
+    const f = layoutMedia(decodeURIComponent(p.split("/").pop()!));
+    return f ? new Response(f, { headers: { "Cache-Control": "no-cache" } }) : fail("No such picture", 404);
+  }
+  if (p === "/api/slides/zones" && m === "POST") {
+    // The sizes of pages and the places of visuals, and why those that cannot be read could not.
+    const b = (await req.json()) as { keys: string[]; since?: number };
+    return json(await zonesWithErrors(b.keys, Number(b.since) || 0));
+  }
   if (p === "/api/slides/powerbi" && m === "GET") {
-    const png = await powerbiPicture(url.searchParams.get("url") ?? "");
-    return new Response(png as unknown as BodyInit, { headers: { "Content-Type": "image/png", "Cache-Control": "max-age=600" } });
-  }
-  if (p === "/api/slides/pptx" && m === "POST") {
-    const b = (await req.json()) as { markdown: string; templates: Template[]; title?: string };
-    return new Response((await deckPptx(b.markdown, b.templates, b.title)) as unknown as BodyInit, { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.presentationml.presentation" } });
-  }
-  if (p === "/api/slides/pdf" && m === "POST") {
-    const b = (await req.json()) as { markdown: string; templates: Template[] };
-    return new Response((await deckPdf(b.markdown, b.templates)) as unknown as BodyInit, { headers: { "Content-Type": "application/pdf" } });
+    // A slide's Power BI view: a whole page (pictured once for all its slides), a part of it, a visual. `since`: not older.
+    const r = (url.searchParams.get("region") ?? "").split(",").map(Number);
+    const png = await powerbiPicture(url.searchParams.get("url") ?? "", r.length === 4 && r.every(Number.isFinite) ? { x: r[0], y: r[1], w: r[2], h: r[3] } : undefined, Number(url.searchParams.get("since")) || 0);
+    return new Response(png as unknown as BodyInit, { headers: { "Content-Type": "image/png", "Cache-Control": "private, max-age=3600" } });
   }
   if (p === "/api/slides/resolve" && m === "POST") {
     // Power BI links of slides → the report's ids, page and visual names, for live views in the presentation.
@@ -257,10 +321,26 @@ async function api(req: Request, url: URL): Promise<Response> {
       const l = parseLink(u);
       const id = l?.report ?? l?.bare;
       if (!id) return { url: u, error: "Not a report link" };
-      const r = await resolveReport({ id, groupId: l?.groupId, appId: l?.appId }).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }) as never);
-      return { url: u, ref: { id: r.id, groupId: r.groupId, appId: r.appId }, pageName: l?.page, visualName: l?.visual };
+      try {
+        const r = await resolveReport({ id, groupId: l?.groupId, appId: l?.appId });
+        return { url: u, ref: { id: r.id, groupId: r.groupId, appId: r.appId }, pageName: l?.page ? decodeURIComponent(l.page) : undefined, visualName: l?.visual };
+      } catch (e) {
+        return { url: u, error: e instanceof Error ? e.message : String(e) };
+      }
     })));
   }
+  // Teams: the user's assistants, each watching chats (its settings are its messenger row).
+  const messengerId = url.searchParams.get("id") ?? "";
+  if (p === "/api/teams/list" && m === "GET") return json(await listTeams(userId));
+  if (p === "/api/teams/create" && m === "POST") return json(await createTeams(userId));
+  if (p === "/api/teams/delete" && m === "POST") return json((await deleteTeams(((await req.json()) as { id: string }).id, userId), { ok: true }));
+  if (p === "/api/teams" && m === "GET") return json(await teamsStatus(messengerId, userId));
+  if (p === "/api/teams" && m === "POST") return json(await updateTeams((await req.json()) as Partial<TeamsConfig>, messengerId, userId));
+  if (p === "/api/teams/reset-limit" && m === "POST") return json(await resetTeamsLimit(messengerId, userId));
+  if (p === "/api/teams/history" && m === "GET") return json(await teamsHistory(messengerId, userId));
+  if (p === "/api/teams/messages" && m === "GET") return json(await teamsMessages(messengerId, userId, url.searchParams.get("chat") ?? undefined));
+  if (p === "/api/teams/chat" && m === "POST") return json(await setTeamsChat(((await req.json()) as { link: string }).link, messengerId, userId));
+  if (p === "/api/teams/chat/remove" && m === "POST") return json(await removeTeamsChat(((await req.json()) as { chat: string }).chat, messengerId, userId));
 
   return fail(`No route ${m} ${p}`, 404);
 }
@@ -281,14 +361,14 @@ const server = Bun.serve({
     if (url.pathname.startsWith("/api/")) {
       if (!sameOrigin(req)) return new Response("forbidden", { status: 403 });
       try {
-        return await api(req, url);
+        return await withSession(req, (session) => api(req, url, session.id));
       } catch (e) {
         const status = (e as { status?: number }).status;
         return fail(e, e instanceof Error && /Not signed in/.test(e.message) ? 401 : status && status >= 400 && status < 600 ? status : 500);
       }
     }
     if (PROD && hasApp()) return serveStatic(url);
-    return new Response("Hub API. The app: bun dev → http://localhost:3300", { status: 404 });
+    return new Response("Assistant API. The app: bun dev → http://localhost:3300", { status: 404 });
   },
 });
 
@@ -300,4 +380,4 @@ for (const sig of ["SIGINT", "SIGTERM"] as const)
     await closeBrowser();
     process.exit(0);
   });
-console.log(`Hub server on http://${HOST}:${server.port}${PROD ? "" : " (API; the app runs on :3300 with bun dev)"}`);
+console.log(`Assistant server on http://${HOST}:${server.port}${PROD ? "" : " (API; the app runs on :3300 with bun dev)"}`);

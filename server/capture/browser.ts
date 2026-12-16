@@ -29,12 +29,17 @@ async function launch(): Promise<Browser> {
   throw new Error(`No browser to take pictures with (install Edge or Chrome): ${last instanceof Error ? last.message.split("\n")[0] : last}`);
 }
 
-async function newPage(): Promise<Page> {
+/** The one headless browser of the server (launched on first use, kept open). */
+export async function sharedBrowser(): Promise<Browser> {
   browser ??= launch().catch((e) => {
     browser = undefined;
     throw e;
   });
-  const b = await browser;
+  return browser;
+}
+
+async function newPage(): Promise<Page> {
+  const b = await sharedBrowser();
   // Drawn at twice the resolution: a visual alone is pictured sharp (pages are taken at 1x).
   context ??= await b.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
   return context.newPage();
@@ -48,26 +53,73 @@ const script = async (path: string) => {
 
 /* ------------------------------- Power BI ------------------------------- */
 
-type Embedded = { page: Page; ref: Ref; usedAt: number; size: string; state?: string };
+/**
+ * One report open in the headless browser. `lock` runs the pictures of a report one at a time (they change its page,
+ * its size); `dirty`: a state or filters were applied, the clean view is the one captured at load (`initial`).
+ */
+type Embedded = { page: Page; ref: Ref; usedAt: number; tokenAt: number; size: string; state?: string; dirty?: boolean; lock: Promise<unknown> };
 const reports = new Map<string, Promise<Embedded>>();
 const MAX_OPEN = 3;
 
 const embedUrl = (ref: Ref) => `https://app.powerbi.com/reportEmbed?reportId=${ref.id}${ref.appId ? `&appId=${ref.appId}` : ref.groupId ? `&groupId=${ref.groupId}` : ""}`;
 
-/** The report embedded in a page of the headless browser (kept open for the next pictures). */
-async function embedded(ref: Ref, width: number, height: number): Promise<Embedded> {
-  const key = ref.id;
+/** Runs `fn` alone on the report (the other pictures and reads of the same report wait). */
+function locked<T>(e: Embedded, fn: () => Promise<T>): Promise<T> {
+  const run = e.lock.then(fn, fn);
+  e.lock = run.catch(() => undefined);
+  return run;
+}
+
+/** The frame of the report at another size: Power BI lays the page out again, the report is not loaded again. */
+async function resize(e: Embedded, width: number, height: number) {
   const size = `${width}x${height}`;
+  if (e.size === size) return false;
+  await e.page.setViewportSize({ width, height });
+  await e.page.evaluate(({ width, height }) => ((document.getElementById("r") as HTMLElement).style.cssText = `width:${width}px;height:${height}px`), { width, height });
+  e.size = size;
+  return true;
+}
+
+/** Waits for Power BI's "rendered" after a change (a new size, a page): at least `min` ms, at most `max`. */
+const settle = (e: Embedded, min = 1_000, max = 4_000) =>
+  e.page.evaluate(
+    ({ min, max }) =>
+      new Promise<void>((resolve) => {
+        const report = (window as any).report;
+        const t0 = Date.now();
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          report.off("rendered", finish);
+          setTimeout(resolve, Math.max(0, min - (Date.now() - t0)));
+        };
+        report.on("rendered", finish);
+        setTimeout(finish, max);
+      }),
+    { min, max },
+  );
+
+/**
+ * The report embedded in a page of the headless browser (kept open for the next pictures and reads). Asked at
+ * another size, the same embed is resized: the report is never loaded twice (that reload made every other picture
+ * wait, and failed the reads running meanwhile).
+ */
+async function embedded(ref: Ref, width?: number, height?: number): Promise<Embedded> {
+  const key = ref.id;
   const open = reports.get(key);
   if (open) {
     const e = await open.catch(() => undefined);
-    if (e && !e.page.isClosed() && e.size === size) {
+    if (e && !e.page.isClosed()) {
+      // Its size is set by each picture, under the report's lock.
       e.usedAt = Date.now();
       return e;
     }
-    reports.delete(key);
-    await e?.page.close().catch(() => undefined);
+    if (reports.get(key) === open) reports.delete(key);
   }
+  width ??= 1280;
+  height ??= 720;
+  const size = `${width}x${height}`;
   const made = (async () => {
     const page = await newPage();
     await page.setViewportSize({ width, height });
@@ -89,36 +141,77 @@ async function embedded(ref: Ref, width: number, height: number): Promise<Embedd
             tokenType: pbi.models.TokenType.Aad,
             permissions: pbi.models.Permissions.Read,
             viewMode: pbi.models.ViewMode.View,
-            settings: { panes: { filters: { visible: false }, pageNavigation: { visible: false } }, background: pbi.models.BackgroundType.Default, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.FitToPage } },
+            settings: { visualRenderedEvents: true, panes: { filters: { visible: false }, pageNavigation: { visible: false } }, background: pbi.models.BackgroundType.Default, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.FitToPage } },
           });
-          (window as any).report = report;
-          const timer = setTimeout(() => reject(new Error("The report did not load in 60 s")), 60_000);
-          // Ready when the first page has drawn, not just loaded.
-          report.on("rendered", () => (clearTimeout(timer), resolve()));
+          const w = window as any;
+          w.report = report;
+          // Which visuals have drawn, and the errors of those that cannot: a picture never waits for them all.
+          w.drawn = new Set<string>();
+          w.visualErrors = [] as string[];
+          report.on("visualRendered", (e: any) => e.detail?.name && w.drawn.add(e.detail.name));
+          let finished = false;
+          const done = (err?: Error) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            err ? reject(err) : resolve();
+          };
+          const timer = setTimeout(() => done(new Error("The report did not load in 60 s")), 60_000);
+          // Ready when the first page has drawn; once loaded, a visual that never finishes (a slow query) stops the wait after 20 s.
+          report.on("rendered", () => done());
+          report.on("loaded", async () => {
+            setTimeout(() => done(), 20_000);
+            // The report as published (its default slicers): the clean view a slide's picture comes back to.
+            w.initial = (await report.bookmarksManager.capture().catch(() => undefined))?.state;
+          });
           // A visual that cannot draw (a wrong field, no data) does not stop the report: only a failed load does.
           report.on("error", (e: any) => {
-            const text = `${e.detail?.message ?? ""} ${e.detail?.detailedMessage ?? ""}`;
-            if (/visual/i.test(text) && !/LoadReport/i.test(text)) return;
-            clearTimeout(timer);
-            reject(new Error(e.detail?.detailedMessage ?? e.detail?.message ?? "Could not load the report"));
+            const text = `${e.detail?.message ?? ""} ${e.detail?.detailedMessage ?? ""}`.trim();
+            if (/visual|query/i.test(text) && !/LoadReport/i.test(text)) return void w.visualErrors.push(text.slice(0, 300));
+            done(new Error(e.detail?.detailedMessage ?? e.detail?.message ?? "Could not load the report"));
           });
         }),
       { id: ref.id, url: embedUrl(ref), token },
     );
-    return { page, ref, usedAt: Date.now(), size };
+    return { page, ref, usedAt: Date.now(), tokenAt: Date.now(), size, lock: Promise.resolve() } satisfies Embedded;
   })();
   reports.set(key, made);
-  made.catch(() => reports.delete(key));
-  // The least recently used report closed past a few.
+  made.catch(() => reports.get(key) === made && reports.delete(key));
+  // The least recently used report closed past a few (once what it is doing is finished).
   if (reports.size > MAX_OPEN) {
     const all = await Promise.all([...reports.entries()].map(async ([k, p]) => [k, await p.catch(() => undefined)] as const));
     const oldest = all.filter(([, e]) => e).sort((a, b) => a[1]!.usedAt - b[1]!.usedAt)[0];
     if (oldest && oldest[0] !== key) {
       reports.delete(oldest[0]);
-      await oldest[1]!.page.close().catch(() => undefined);
+      const e = oldest[1]!;
+      void locked(e, () => e.page.close()).catch(() => undefined);
     }
   }
   return made;
+}
+
+/**
+ * Runs `fn` on the report open in the headless browser, alone (its lock), with a fresh token. A report closed
+ * meanwhile (too many open) is opened again once.
+ */
+async function withReport<T>(ref: Ref, fn: (e: Embedded) => Promise<T>, size?: { width: number; height: number }): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const e = await embedded(ref, size?.width, size?.height);
+    try {
+      return await locked(e, async () => {
+        if (e.page.isClosed()) throw new Error("The report's page was closed");
+        if (Date.now() - e.tokenAt > 40 * 60_000) {
+          const token = await accessToken("powerbi");
+          await e.page.evaluate((t) => (window as any).report.setAccessToken(t), token).catch(() => undefined);
+          e.tokenAt = Date.now();
+        }
+        return fn(e);
+      });
+    } catch (err) {
+      if (attempt === 0 && e.page.isClosed()) continue;
+      throw err;
+    }
+  }
 }
 
 /** Forgets a report open in the headless browser (it was saved: the next picture loads the new version). */
@@ -143,20 +236,29 @@ export type CaptureOptions = {
   filters?: unknown[];
   /** A visual (name or title): only its zone is kept. */
   visual?: string;
+  /** A part of the page (fractions of its size): the page is drawn large enough for it to be sharp, only the part is kept. */
+  region?: { x: number; y: number; w: number; h: number };
   width?: number;
   height?: number;
 };
 
-/** A picture of a report page (or of one visual) as the given state shows it, and what is on that page. */
-export async function captureReport(ref: Ref, o: CaptureOptions = {}): Promise<{ png: Buffer; page: { name: string; displayName: string }; pages: { name: string; displayName: string }[]; visuals: { name: string; type: string; title?: string }[] }> {
-  const width = o.width ?? 1280;
-  const height = o.height ?? 720;
-  const e = await embedded(ref, width, height);
-  const info = await e.page.evaluate(
-    async ({ state, keep, page, filters, visual }) => {
+type ViewOptions = { state?: string; keep?: boolean; restore?: boolean; page?: string; filters?: unknown[]; visual?: string };
+
+/**
+ * Shows a view on the embedded report: a bookmark state, or a clean view of a page (no filter left from a previous
+ * picture; with `restore`, the slicers as published), then filters; waits for its visuals (bounded). What is on the
+ * page, and the place of a visual in the frame.
+ */
+const showView = (e: Embedded, o: ViewOptions) =>
+  e.page.evaluate(
+    async ({ state, keep, restore, page, filters, visual }) => {
       const report = (window as any).report;
+      const w = window as any;
       const rendered = () =>
         new Promise<void>((resolve) => {
+          // A new view: what has drawn is counted again.
+          w.drawn = new Set<string>();
+          w.visualErrors = [];
           const done = () => (report.off("rendered"), resolve());
           report.on("rendered", done);
           // A change that draws nothing new sends no "rendered": not waited for long.
@@ -172,11 +274,19 @@ export async function captureReport(ref: Ref, o: CaptureOptions = {}): Promise<{
         await wait;
         changed = true;
       } else {
-        // A clean view: no filter left from a previous picture, the page asked (or the first).
-        await report.removeFilters().catch(() => undefined);
-        const target = page ? pages.find((p: any) => p.name === page || p.displayName.toLowerCase() === String(page).toLowerCase()) : pages.find((p: any) => p.isActive) ?? pages[0];
+        // A clean view: the report as published (its own filters and slicers) if a state or filters changed it, then
+        // the page asked (or the first). Its filters are never removed: they are part of the report (scope, format…).
+        if (restore) {
+          const wait = rendered();
+          if (w.initial) await report.bookmarksManager.applyState(w.initial).catch(() => undefined);
+          else await report.removeFilters().catch(() => undefined);
+          await wait;
+          changed = true;
+        }
+        const now = changed ? await report.getPages() : pages;
+        const target = page ? now.find((p: any) => p.name === page || p.displayName.toLowerCase() === String(page).toLowerCase()) : now.find((p: any) => p.isActive) ?? now[0];
         if (page && !target) throw new Error(`No page "${page}". Pages: ${pages.map((p: any) => `"${p.displayName}" (${p.name})`).join(", ")}`);
-        const active = pages.find((p: any) => p.isActive);
+        const active = now.find((p: any) => p.isActive);
         if (target && (!active || active.name !== target.name)) {
           const wait = rendered();
           await target.setActive();
@@ -193,6 +303,11 @@ export async function captureReport(ref: Ref, o: CaptureOptions = {}): Promise<{
       if (!changed) await new Promise((r) => setTimeout(r, 300));
       const current = (await report.getPages()).find((p: any) => p.isActive);
       const visuals = await current.getVisuals();
+      // Visuals with data still drawing get a little more time (bounded: a stuck one is reported, not waited for).
+      const DECOR = ["shape", "textbox", "image", "actionButton", "basicShape"];
+      const shown = visuals.filter((v: any) => v.layout?.displayState?.mode !== 1);
+      const pendingOf = () => shown.filter((v: any) => !DECOR.includes(v.type) && !w.drawn?.has(v.name));
+      for (let t = 0; pendingOf().length && t < 15_000; t += 500) await new Promise((r) => setTimeout(r, 500));
       let clip: { x: number; y: number; width: number; height: number } | undefined;
       if (visual) {
         const v = visuals.find((x: any) => x.name === visual) ?? visuals.find((x: any) => (x.title ?? "").toLowerCase() === String(visual).toLowerCase());
@@ -205,20 +320,156 @@ export async function captureReport(ref: Ref, o: CaptureOptions = {}): Promise<{
         clip = { x: Math.max(0, ox + v.layout.x * k), y: Math.max(0, oy + v.layout.y * k), width: v.layout.width * k, height: v.layout.height * k };
       }
       return {
+        size: (current.defaultSize ?? { width: 1280, height: 720 }) as { width: number; height: number },
         page: { name: current.name, displayName: current.displayName },
         pages: pages.map((p: any) => ({ name: p.name, displayName: p.displayName })),
-        visuals: visuals.filter((v: any) => v.layout?.displayState?.mode !== 1).map((v: any) => ({ name: v.name, type: v.type, title: v.title })),
+        visuals: shown.map((v: any) => ({ name: v.name, type: v.type, title: v.title })),
+        notDrawn: pendingOf().map((v: any) => ({ name: v.name, type: v.type, title: v.title })),
+        errors: [...new Set<string>(w.visualErrors ?? [])],
+        changed,
         clip,
       };
     },
-    { state: o.state, keep: !!o.state && o.state === e.state, page: o.page, filters: o.filters, visual: o.visual },
+    { state: o.state, keep: !!o.keep, restore: !!o.restore, page: o.page, filters: o.filters, visual: o.visual },
   );
-  // The same view again (state already applied): nothing to redraw.
-  e.state = o.state && !o.filters?.length ? o.state : undefined;
-  // Visuals draw a little after "rendered" (animations).
-  await e.page.waitForTimeout(800);
-  const png = await e.page.screenshot({ type: "png", clip: info.clip ?? { x: 0, y: 0, width, height }, scale: info.clip ? "device" : "css" });
-  return { png, ...info };
+
+/** A picture of a report page (or of one visual) as the given state shows it, and what is on that page. */
+export async function captureReport(ref: Ref, o: CaptureOptions = {}): Promise<{ png: Buffer; page: { name: string; displayName: string }; pages: { name: string; displayName: string }[]; visuals: { name: string; type: string; title?: string }[]; notDrawn: { name: string; type: string; title?: string }[]; errors: string[] }> {
+  const width = o.width ?? 1280;
+  const height = o.height ?? 720;
+  return withReport(
+    ref,
+    async (e) => {
+      const resized = await resize(e, width, height);
+      const { changed, clip: visualClip, ...info } = await showView(e, { state: o.state, keep: !!o.state && o.state === e.state, restore: e.dirty && !o.state, page: o.page, filters: o.filters, visual: o.visual });
+      if (resized && !changed) await settle(e);
+      if (o.state || o.filters?.length) e.dirty = true;
+      else if (e.dirty) e.dirty = false;
+      // A part of the page: the page is laid out at a size where that part is about 1600 px wide.
+      let clip = visualClip;
+      if (o.region && !clip) {
+        const f = Math.min(1.5, 1600 / (o.region.w * info.size.width));
+        const W = Math.round(info.size.width * f);
+        const H = Math.round(info.size.height * f);
+        if (await resize(e, W, H)) await settle(e, 1_500, 5_000);
+        clip = { x: o.region.x * W, y: o.region.y * H, width: o.region.w * W, height: o.region.h * H };
+      }
+      // The same view again (state already applied): nothing to redraw.
+      e.state = o.state && !o.filters?.length ? o.state : undefined;
+      // Visuals draw a little after "rendered" (animations).
+      await e.page.waitForTimeout(800);
+      const png = await e.page.screenshot({ type: "png", clip: clip ?? { x: 0, y: 0, width, height }, scale: clip ? "device" : "css" });
+      return { png, ...info };
+    },
+    { width, height },
+  );
+}
+
+/** The frame where a page is drawn whole and sharp: its own proportions, about 1600 px wide (pictured at 2×). */
+const pageFrame = (s: { w: number; h: number }) => {
+  const f = Math.min(1.6, 1600 / Math.max(1, s.w));
+  return { width: Math.round(s.w * f), height: Math.round(s.h * f) };
+};
+
+/**
+ * A whole report page as published (no state, no filter), drawn in a frame of its own proportions and pictured at
+ * twice the resolution: the one picture every slide on this page is cut from (`cropPicture`), so a deck loads each
+ * page once. `size`, when known (the report's structure), lays the frame out before the page is shown: it is drawn once.
+ */
+export async function capturePage(ref: Ref, o: { page?: string; size?: { w: number; h: number }; filters?: unknown[] } = {}) {
+  const first = o.size ? pageFrame(o.size) : undefined;
+  return withReport(
+    ref,
+    async (e) => {
+      const before = first ? await resize(e, first.width, first.height) : false;
+      const { changed, clip: _clip, ...info } = await showView(e, { page: o.page, restore: e.dirty, filters: o.filters });
+      e.dirty = !!o.filters?.length;
+      e.state = undefined;
+      const size = { w: info.size.width, h: info.size.height };
+      const frame = pageFrame(size);
+      if (await resize(e, frame.width, frame.height)) await settle(e, 1_500, 5_000);
+      else if (before && !changed) await settle(e);
+      await e.page.waitForTimeout(800);
+      const png = await e.page.screenshot({ type: "png", clip: { x: 0, y: 0, width: frame.width, height: frame.height }, scale: "device" });
+      return { png, size, page: info.page, notDrawn: info.notDrawn, errors: info.errors };
+    },
+    first,
+  );
+}
+
+/**
+ * Where the visuals of a page really are (page pixels). The embed API gives a grouped visual's position within its
+ * group, not on the page: read as is, its zoom and its mark land elsewhere. The page is shown (its layout only: no
+ * wait for data) and each visual is found in the report's drawing by its size and its place in its group.
+ * Returns only the visuals that are not where the API says.
+ */
+export async function visualPlaces(ref: Ref, page?: string): Promise<Record<string, { x: number; y: number }>> {
+  return withReport(ref, async (e) => {
+    const api = await e.page.evaluate(async (page) => {
+      const report = (window as any).report;
+      const pages = await report.getPages();
+      const target = page ? pages.find((p: any) => p.name === page || p.displayName.toLowerCase() === String(page).toLowerCase()) : pages.find((p: any) => p.isActive) ?? pages[0];
+      if (!target) throw new Error(`No page "${page}"`);
+      if (!target.isActive) {
+        await target.setActive();
+        // The layout is drawn well before the data: a short wait.
+        await new Promise((r) => setTimeout(r, 1_500));
+      }
+      const size = target.defaultSize ?? { width: 1280, height: 720 };
+      const frame = document.querySelector("#r iframe")!.getBoundingClientRect();
+      const k = Math.min(frame.width / size.width, frame.height / size.height);
+      const visuals = (await target.getVisuals()).map((v: any) => ({ name: v.name, x: v.layout.x, y: v.layout.y, w: v.layout.width, h: v.layout.height }));
+      return { k, ox: (frame.width - size.width * k) / 2, oy: (frame.height - size.height * k) / 2, visuals };
+    }, page);
+    const frame = e.page.frames().find((f) => /reportEmbed/i.test(f.url()));
+    if (!frame) return {};
+    // Each drawn visual: its box, and the origin of what holds it (the page, or its group).
+    const drawn: { x: number; y: number; w: number; h: number; hx: number; hy: number }[] = await frame.evaluate(() =>
+      [...document.querySelectorAll("visual-container")].flatMap((host) => {
+        const inner = (host.querySelector(".visualContainer") ?? host.firstElementChild) as HTMLElement | null;
+        if (!inner) return [];
+        const r = inner.getBoundingClientRect();
+        const h = host.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 ? [{ x: r.x, y: r.y, w: r.width, h: r.height, hx: h.x, hy: h.y }] : [];
+      }),
+    );
+    const { k, ox, oy, visuals } = api;
+    const near = (a: number, b: number) => Math.abs(a - b) <= 4;
+    const out: Record<string, { x: number; y: number }> = {};
+    for (const v of visuals) {
+      // The same size, at the same place within what holds it.
+      const d = drawn.find((d) => near(d.w / k, v.w) && near(d.h / k, v.h) && near((d.x - d.hx) / k, v.x) && near((d.y - d.hy) / k, v.y));
+      if (!d) continue;
+      const x = (d.x - ox) / k, y = (d.y - oy) / k;
+      if (!near(x, v.x) || !near(y, v.y)) out[v.name] = { x: Math.round(x), y: Math.round(y) };
+    }
+    return out;
+  });
+}
+
+/** A part of a picture (fractions of its size: x, y, w, h), as a PNG. */
+export async function cropPicture(png: Uint8Array, r: { x: number; y: number; w: number; h: number }): Promise<Buffer> {
+  const page = await newPage();
+  try {
+    await page.setContent("<!doctype html><html><body></body></html>");
+    const out: string = await page.evaluate(
+      async ({ data, r }) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${data}`;
+        await img.decode();
+        const W = img.naturalWidth, H = img.naturalHeight;
+        const x = Math.max(0, Math.round(r.x * W)), y = Math.max(0, Math.round(r.y * H));
+        const w = Math.max(1, Math.min(W - x, Math.round(r.w * W))), h = Math.max(1, Math.min(H - y, Math.round(r.h * H)));
+        const c = Object.assign(document.createElement("canvas"), { width: w, height: h });
+        c.getContext("2d")!.drawImage(img, x, y, w, h, 0, 0, w, h);
+        return c.toDataURL("image/png").split(",")[1];
+      },
+      { data: Buffer.from(png).toString("base64"), r },
+    );
+    return Buffer.from(out, "base64");
+  } finally {
+    await page.close().catch(() => undefined);
+  }
 }
 
 /** What a hidden embed shows of a report the API cannot read (view only, sensitivity label): pages, visuals, fields, filters. */
@@ -273,6 +524,28 @@ export async function embeddedStructure(ref: Ref) {
   });
 }
 
+/** The data of each table / matrix visual of a report read through an embed (exportData): used to read a documentation report whose model the API cannot query. */
+export async function embeddedTables(ref: Ref, max = 5000) {
+  const e = await embedded(ref, 1280, 720);
+  return e.page.evaluate(async (limit: number) => {
+    const report = (window as any).report;
+    const out: { page: string; pageName: string; visual: string; type: string; title?: string; csv?: string; error?: string }[] = [];
+    for (const p of await report.getPages()) {
+      const visuals = await p.getVisuals().catch(() => []);
+      for (const v of visuals) {
+        if (!["tableEx", "pivotTable", "table", "matrix"].includes(v.type)) continue;
+        try {
+          const r = await v.exportData(1, limit);
+          out.push({ page: p.displayName, pageName: p.name, visual: v.name, type: v.type, title: v.title, csv: r.data });
+        } catch (err: any) {
+          out.push({ page: p.displayName, pageName: p.name, visual: v.name, type: v.type, title: v.title, error: String(err?.message ?? JSON.stringify(err)).slice(0, 200) });
+        }
+      }
+    }
+    return out;
+  }, max);
+}
+
 /* ---------------------------------- PDF ---------------------------------- */
 
 /** Pictures of a PDF's pages (all, or those asked: 1-based), `width` px wide. */
@@ -322,11 +595,19 @@ export async function renderPdfOf(html: string, size: { width: string; height: s
 }
 
 /** A picture of an HTML page (`width` px wide, as tall as its content up to `maxHeight`). */
-export async function renderHtml(html: string, width = 1280, maxHeight = 2400): Promise<Buffer> {
+export async function renderHtml(html: string, width = 1280, maxHeight = 2400, tight = false): Promise<Buffer> {
   const page = await newPage();
   try {
     await page.setViewportSize({ width, height: 800 });
     await page.setContent(html, { waitUntil: "load" });
+    if (tight) {
+      // Cropped to the content itself: no empty space right or below.
+      const box = await page.evaluate(() => {
+        const r = document.body.firstElementChild!.getBoundingClientRect();
+        return { x: 0, y: 0, width: Math.ceil(r.right), height: Math.ceil(r.bottom) };
+      });
+      return await page.screenshot({ type: "png", clip: { ...box, height: Math.min(maxHeight, box.height) }, scale: "css", fullPage: true });
+    }
     const height = Math.min(maxHeight, await page.evaluate(() => document.documentElement.scrollHeight));
     const w = Math.min(width, await page.evaluate(() => document.documentElement.scrollWidth));
     return await page.screenshot({ type: "png", clip: { x: 0, y: 0, width: Math.max(200, w), height: Math.max(100, height) }, scale: "css" });
@@ -357,6 +638,39 @@ export async function rasterize(bytes: Uint8Array, mime: string, width = 1200): 
   } finally {
     await page.close().catch(() => undefined);
   }
+}
+
+/** A few frames of a GIF (evenly spread) as PNG, drawn by the browser's own decoder; the first picture only when it has none. */
+export async function gifFrames(bytes: Uint8Array, count = 4, width = 800): Promise<Buffer[]> {
+  const page = await newPage();
+  try {
+    await page.setContent("<!doctype html><html><body></body></html>");
+    const frames: string[] = await page.evaluate(
+      async ({ data, count, width }) => {
+        const Decoder = (globalThis as unknown as { ImageDecoder?: new (init: { data: Uint8Array; type: string }) => any }).ImageDecoder;
+        if (!Decoder) return [];
+        const decoder = new Decoder({ data: Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), type: "image/gif" });
+        await decoder.tracks.ready;
+        const total: number = decoder.tracks.selectedTrack.frameCount;
+        const wanted = total <= count ? Array.from({ length: total }, (_, i) => i) : Array.from({ length: count }, (_, i) => Math.round((i * (total - 1)) / (count - 1)));
+        const out: string[] = [];
+        for (const frameIndex of wanted) {
+          const { image } = await decoder.decode({ frameIndex });
+          const k = Math.min(1, width / image.displayWidth);
+          const c = Object.assign(document.createElement("canvas"), { width: Math.round(image.displayWidth * k), height: Math.round(image.displayHeight * k) });
+          c.getContext("2d")!.drawImage(image, 0, 0, c.width, c.height);
+          image.close();
+          out.push(c.toDataURL("image/png").split(",")[1]);
+        }
+        return out;
+      },
+      { data: Buffer.from(bytes).toString("base64"), count, width },
+    );
+    if (frames.length) return frames.map((f) => Buffer.from(f, "base64"));
+  } finally {
+    await page.close().catch(() => undefined);
+  }
+  return [await rasterize(bytes, "image/gif", width)];
 }
 
 /** Closes the headless browser (server stop). */

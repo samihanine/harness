@@ -1,0 +1,109 @@
+import { describe, expect, test } from "bun:test";
+import { chatCompletions, extractJson, maiaWebChat, parseMaiaWebEnv, type MaiaWebCredentials } from "@server/llm/maia-web";
+import { AuthError, type Message } from "@server/llm/types";
+
+const jwt = (payload: object) => `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
+const exp = Math.floor(Date.now() / 1000) + 1800;
+const creds: MaiaWebCredentials = { bearer: "B", tokenId: "T", url: "https://maia.test/api/v1" };
+
+/** SSE of an answer: the text cut in pieces, new lines as several data lines (as MAIA sends it). */
+const sse = (text: string) => {
+  const pieces = text.match(/[\s\S]{1,7}/g) ?? [];
+  return [`event: start\ndata: {"message_uuid": "m", "model": "gemini-x"}`, ...pieces.map((p) => `event: content\n${p.split("\n").map((l) => `data: ${l}`).join("\n")}`), `event: done\ndata: {"valid": true, "model": "gemini-x", "usage": {"tokens_input": 10, "tokens_output": 3}}`].join("\n\n") + "\n\n";
+};
+
+function fakeMaia(replies: string[], status = 200, errorBody = "no") {
+  const calls: { url: string; headers: Record<string, string>; body: any }[] = [];
+  let conv = 0;
+  const fetcher = (async (url: string, init: RequestInit) => {
+    const body = init.body instanceof FormData ? Object.fromEntries(init.body.entries()) : init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, headers: init.headers as Record<string, string>, body });
+    if (status !== 200) return new Response(errorBody, { status });
+    if (url.endsWith("/conversations")) return Response.json({ conversation: `c${++conv}` });
+    if (url.endsWith("/documents")) return Response.json({ document_id: "d1" });
+    return new Response(sse(replies.shift() ?? '{"answer":"?"}'), { headers: { "Content-Type": "text/event-stream" } });
+  }) as unknown as typeof fetch;
+  return { calls, fetcher };
+}
+
+const tools = [{ name: "run_dax", description: "Runs a DAX query.", schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } }];
+
+describe("maia web wrapper", () => {
+  test("reads the pasted .env lines", () => {
+    const c = parseMaiaWebEnv(` VITE_MAIA_BEARER=${jwt({ exp, sub: "me@dior.com" })}\nVITE_MAIA_TOKENID="${jwt({ exp: exp - 60, email: "me@dior.com" })}"\n`);
+    expect(c?.bearer.startsWith("eyJ")).toBe(true);
+    expect(c?.tokenId.startsWith("eyJ")).toBe(true);
+    expect(c?.expiresAt).toBe((exp - 60) * 1000);
+    expect(c?.user).toBe("me@dior.com");
+    expect(c?.url).toBe("https://maia-back.lvmh.com/api/v1");
+    expect(parseMaiaWebEnv("FOO=1")).toBeUndefined();
+  });
+
+  test("tools as JSON: a call, then the answer, the same MAIA conversation going on", async () => {
+    const { calls, fetcher } = fakeMaia(['```json\n{"thought": "query", "tool_calls": [{"name": "run_dax", "arguments": {"query": "EVALUATE {1}"}}]}\n```', '{"answer": "Sales: `1`\\nDone."}']);
+    const llm = maiaWebChat(() => creds, () => "conv-1", fetcher);
+    const messages: Message[] = [{ role: "user", content: [{ type: "text", text: "Sales of China?" }] }];
+    const base = { system: "You are Assistant.", tools, model: "auto", effort: "low" as const, signal: new AbortController().signal };
+    const r1 = await llm.complete({ ...base, messages });
+    expect(r1.stop).toBe("tool_use");
+    const call = r1.message.content[0] as Extract<Message["content"][number], { type: "tool_call" }>;
+    expect(call).toMatchObject({ type: "tool_call", name: "run_dax", args: { query: "EVALUATE {1}" } });
+    // The protocol as MAIA's custom instructions; the tools and the app's instructions in the first message.
+    expect(calls[0].body.system_prompt).toContain("ONE JSON object");
+    expect(calls[1].body.message).toContain("### run_dax");
+    expect(calls[1].body.message).toContain("You are Assistant.");
+    expect(calls[1].body.message).toContain("Sales of China?");
+    expect(calls[0].headers).toMatchObject({ Authorization: "Bearer B", Tokenid: "T" });
+    expect(calls[1].body).toMatchObject({ model_name: "auto", data_sources: [] });
+
+    messages.push(r1.message, { role: "user", content: [{ type: "tool_result", id: call.id, name: "run_dax", content: [{ type: "text", text: "[1]: 1" }, { type: "image", mediaType: "image/png", data: "iVBORw==" }] }] });
+    let streamed = "";
+    const r2 = await llm.complete({ ...base, messages, onText: (t) => (streamed += t) });
+    expect(r2.stop).toBe("end");
+    expect(r2.message.content).toEqual([{ type: "text", text: "Sales: `1`\nDone." }]);
+    expect(streamed).toBe("Sales: `1`\nDone.");
+    expect(r2.usage).toEqual({ input: 10, output: 3 });
+    // No new conversation: the tool result only, its picture uploaded as a document.
+    expect(calls.filter((c) => c.url.endsWith("/conversations"))).toHaveLength(1);
+    const upload = calls.find((c) => c.url.endsWith("/c1/documents"))!;
+    expect(upload.body.document_type).toBe("doc");
+    const sent = calls.at(-1)!.body.message as string;
+    expect(sent).toContain('<tool_result name="run_dax"');
+    expect(sent).toContain("[1]: 1");
+    expect(sent).not.toContain("Sales of China?");
+    expect(sent).not.toContain("You are Assistant.");
+  });
+
+  test("a reply out of the format is asked again, then taken as text", async () => {
+    const { calls, fetcher } = fakeMaia(["Sure, here it is", '{"answer": "OK"}']);
+    const r = await maiaWebChat(() => creds, () => "conv-2", fetcher).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools, model: "auto", effort: "low", signal: new AbortController().signal });
+    expect(r.message.content).toEqual([{ type: "text", text: "OK" }]);
+    expect(calls.at(-1)!.body.message).toContain("could not be read");
+  });
+
+  test("expired or refused tokens: an auth error; the firewall: another", async () => {
+    const llm = (c: MaiaWebCredentials, status = 200, body?: string) => maiaWebChat(() => c, () => "x", fakeMaia([], status, body).fetcher).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [], model: "auto", effort: "low", signal: new AbortController().signal });
+    await expect(llm({ ...creds, expiresAt: Date.now() - 1000 })).rejects.toBeInstanceOf(AuthError);
+    await expect(llm(creds, 401)).rejects.toBeInstanceOf(AuthError);
+    // The firewall's page is not a token problem.
+    const blocked = await llm(creds, 403, "<HTML><TITLE>Access Denied</TITLE></HTML>").catch((e) => e);
+    expect(blocked).not.toBeInstanceOf(AuthError);
+    expect(blocked.message).toContain("firewall");
+  });
+
+  test("OpenAI-style call: tools, file, tool_calls back", async () => {
+    const { calls, fetcher } = fakeMaia(['{"tool_calls": [{"name": "run_dax", "arguments": "{\\"query\\": \\"EVALUATE T\\"}"}]}']);
+    const r = await chatCompletions(creds, {
+      messages: [{ role: "system", content: "Be brief." }, { role: "user", content: [{ type: "text", text: "Read this" }, { type: "file", file: { filename: "a.csv", file_data: "data:text/csv;base64,YSxi" } }] }],
+      tools: [{ type: "function", function: { name: "run_dax", parameters: tools[0].schema } }],
+    }, { fetcher });
+    expect(r.choices[0].finish_reason).toBe("tool_calls");
+    expect(r.choices[0].message.tool_calls?.[0].function).toEqual({ name: "run_dax", arguments: '{"query":"EVALUATE T"}' });
+    expect((calls.find((c) => c.url.endsWith("/documents"))!.body.file as File).name).toBe("a.csv");
+    expect(calls.at(-1)!.body.message).toContain("Be brief.");
+  });
+
+  test("JSON found inside text, braces in strings kept", () => {
+    expect(extractJson('Here: {"answer": "a } b"} done')).toEqual({ answer: "a } b" });
+  });
+});

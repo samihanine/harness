@@ -17,8 +17,8 @@ const empty = await Bun.file("server/static.gen.ts").text();
 await Bun.write("server/static.gen.ts", gen);
 try {
   const target = process.argv[2] ? ["--target", process.argv[2]] : [];
-  run(["bun", "build", "--compile", ...target, "server/main.ts", "--outfile", `dist-server/hub-server${process.argv[2]?.includes("windows") ? ".exe" : ""}`]);
+  run(["bun", "build", "--compile", ...target, "server/main.ts", "--outfile", `dist-server/assistant-server${process.argv[2]?.includes("windows") ? ".exe" : ""}`]);
 } finally {
   await Bun.write("server/static.gen.ts", empty);
 }
-console.log(`Embedded ${files.length} files. Run dist-server/hub-server (it serves the app on http://127.0.0.1:3300).`);
+console.log(`Embedded ${files.length} files. Run dist-server/assistant-server (it serves the app on http://127.0.0.1:3300).`);

@@ -1,9 +1,9 @@
-/** Settings in four tabs: General, AI, Power BI, Confluence. Secrets are written to the server, never read back. */
+/** Settings in three tabs: General, AI, Power BI. Secrets are written to the server, never read back. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { BarChart3Icon, BookOpenTextIcon, BotIcon, CheckIcon, DatabaseIcon, EyeIcon, EyeOffIcon, DownloadIcon, ExternalLinkIcon, FolderOpenIcon, Loader2Icon, LogOutIcon, PaletteIcon, PlugZapIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
-import { SCREENS, type LibraryKind, type Provider, type SettingsPatch } from "@shared/types";
+import { SCREENS, type Provider, type SettingsPatch } from "@shared/types";
 import { Workspace } from "@/components/workspace";
 import { SCREEN_INFO } from "@/components/screens";
 import { ErrorBox, Loading } from "@/components/common";
@@ -12,18 +12,13 @@ import { Switch } from "@/components/ui/switch";
 import { Mascot, OUTFITS, OUTFIT_LABELS, STATES, STATE_LABELS, type MascotState, type Outfit } from "@/features/mascot";
 import { recordGif } from "@/features/mascot/gif";
 import { download, errorText, get, post } from "@/lib/api";
-import { refreshProject, useProjectList } from "@/lib/projects";
-import { libraryEdit, openReport, refreshLibrary, useHidden, useLibrary } from "@/lib/library";
-import { reportStructure } from "@/lib/items";
-import { AddDialog } from "@/components/pickers";
 import { resetSettings, saveSettings, useSettings, type AppSettings } from "@/lib/settings";
-import { exportAll, importAll, list } from "@/lib/store";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/settings")({ component: Settings, validateSearch: (q: Record<string, unknown>) => ({ tab: typeof q.tab === "string" ? q.tab : undefined }) });
 
-type TabId = "general" | "ai" | "powerbi" | "confluence" | "reports" | "models";
+type TabId = "general" | "ai" | "powerbi";
 
 function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -37,7 +32,7 @@ function Field({ label, hint, children }: { label: string; hint?: ReactNode; chi
   );
 }
 
-const Card = ({ title, children, reset, aside }: { title: string; children: ReactNode; reset?: "general" | "ai" | "powerbi" | "confluence"; aside?: ReactNode }) => (
+const Card = ({ title, children, reset, aside }: { title: string; children: ReactNode; reset?: "general" | "ai" | "powerbi"; aside?: ReactNode }) => (
   <section className="flex flex-col gap-5 rounded-3xl border p-6">
     <div className="flex items-center gap-2">
       <h2 className="flex-1 text-[16px] font-semibold">{title}</h2>
@@ -157,13 +152,9 @@ function General({ s }: { s: AppSettings }) {
         </Field>
         <Field label="Animations" hint="Each outfit and state, as a GIF."><MascotGifs /></Field>
       </Card>
-      <Card title="Data of this browser">
-        <Field label="Export / import" hint="Items, analyses, decks, conversations, context links.">
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" onClick={async () => download(await exportAll(), "hub-data.json")}><DownloadIcon /> Export</Button>
-            <input ref={file} type="file" accept=".json" hidden onChange={async (e) => e.target.files?.[0] && (await importAll(e.target.files[0]), toast.success("Imported"))} />
-            <Button variant="outline" size="sm" onClick={() => file.current?.click()}><UploadIcon /> Import</Button>
-          </div>
+      <Card title="Data">
+        <Field label="Export" hint="Everything you may see in the database (the library and your work), as JSON. Its tables are in the Library.">
+          <Button variant="outline" size="sm" asChild><a href="/api/library/export" download><DownloadIcon /> Export (JSON)</a></Button>
         </Field>
       </Card>
     </div>
@@ -172,9 +163,39 @@ function General({ s }: { s: AppSettings }) {
 
 const PROVIDERS: { id: Provider; label: string; hint: string }[] = [
   { id: "maia", label: "Maia (TrustLayer)", hint: "The group's gateway to validated models: client id and secret." },
+  { id: "maia-web", label: "MAIA web (maia.lvmh.com)", hint: "The chat of maia.lvmh.com through its API, with your session tokens (pasted again every ~30 min). Tools emulated in JSON." },
   { id: "claude-code", label: "Claude Code", hint: "Claude Code run by the server (Agent SDK), through your gateway (Claude Maison) or a key." },
   { id: "anthropic", label: "Anthropic API", hint: "Claude with an Anthropic API key (tests)." },
 ];
+
+/** MAIA web: the .env lines with the Okta tokens of maia.lvmh.com, pasted as they are. */
+function MaiaWeb({ s }: { s: AppSettings }) {
+  const save = useSave();
+  const [v, setV] = useState("");
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const w = s.ai.maiaWeb;
+  const left = w.expiresAt ? Math.round((w.expiresAt - now) / 60_000) : undefined;
+  return (
+    <Card title="MAIA web (maia.lvmh.com API)">
+      <Field label="Tokens" hint={<>Paste the lines <code>VITE_MAIA_BEARER=…</code> and <code>VITE_MAIA_TOKENID=…</code> (as in the .env). Kept on the server only; the .env file is read too, the freshest tokens win.</>}>
+        <div className="flex flex-col gap-2">
+          <textarea className="input min-h-28 font-mono text-[12px]" value={v} onChange={(e) => setV(e.target.value)} spellCheck={false} autoComplete="off" placeholder={w.envSet ? "•••••••• (saved — paste new tokens to replace)" : "VITE_MAIA_BEARER=eyJ…\nVITE_MAIA_TOKENID=eyJ…"} />
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" size="sm" disabled={!v.trim()} onClick={() => (void save({ ai: { maiaWeb: { env: v } } }), setV(""))}>Save</Button>
+            <span className={cn("text-[12.5px]", left !== undefined && left <= 0 ? "text-destructive" : "text-muted-foreground")}>
+              {!w.envSet ? "No tokens yet." : left === undefined ? "Tokens saved." : left > 0 ? `Tokens${w.user ? ` of ${w.user}` : ""} valid for ${left} min (until ${new Date(w.expiresAt!).toLocaleTimeString()}).` : `Tokens expired at ${new Date(w.expiresAt!).toLocaleTimeString()}: paste new ones.`}
+            </span>
+          </div>
+        </div>
+      </Field>
+      <Field label="Also as an API" hint="OpenAI-style, tools and files included."><code className="text-[12.5px]">POST /api/maia-web/v1/chat/completions</code></Field>
+    </Card>
+  );
+}
 
 function Ai({ s }: { s: AppSettings }) {
   const save = useSave();
@@ -184,7 +205,7 @@ function Ai({ s }: { s: AppSettings }) {
         <Field label="Provider">
           <div className="grid gap-2">
             {PROVIDERS.map((p) => (
-              <button key={p.id} onClick={() => void save({ ai: { provider: p.id } })} className={cn("flex items-start gap-3 rounded-2xl border px-4 py-3 text-left", s.ai.provider === p.id && "border-foreground/40 bg-muted/50")}>
+              <button key={p.id} onClick={() => void save({ ai: { provider: p.id, ...(p.id === "maia-web" && !["auto", "gpt-6.2-sol", "gemini-3.5-flash-lite", "gemini-4-argon", "claude-sonnet-5-5", "mistral-medium-3"].includes(s.ai.model) ? { model: "gpt-6.2-sol" } : {}) } })} className={cn("flex items-start gap-3 rounded-2xl border px-4 py-3 text-left", s.ai.provider === p.id && "border-foreground/40 bg-muted/50")}>
                 <span className={cn("mt-0.5 flex size-4 items-center justify-center rounded-full border", s.ai.provider === p.id && "border-foreground bg-foreground")} />
                 <span><span className="block text-[14px] font-medium">{p.label}</span><span className="text-[12.5px] text-muted-foreground">{p.hint}</span></span>
               </button>
@@ -227,6 +248,7 @@ function Ai({ s }: { s: AppSettings }) {
           </Field>
         </Card>
       )}
+      {s.ai.provider === "maia-web" && <MaiaWeb s={s} />}
       {s.ai.provider === "claude-code" && (
         <Card title="Claude Code">
           <Field label="Gateway address" hint="ANTHROPIC_BASE_URL of Claude Maison (empty: Anthropic)."><TextSetting value={s.ai.claudeCode.baseUrl} onSave={(v) => void save({ ai: { claudeCode: { baseUrl: v } } })} mono /></Field>
@@ -235,11 +257,6 @@ function Ai({ s }: { s: AppSettings }) {
           <Field label="Or an API key"><SecretInput set={s.ai.claudeCode.keySet} onSave={(v) => void save({ ai: { claudeCode: { key: v } } })} /></Field>
         </Card>
       )}
-      <Card title="Conversations">
-        <Field label="Export" hint="Every conversation of this browser, with the steps of the assistant.">
-          <Button variant="outline" size="sm" onClick={async () => download(new Blob([JSON.stringify(await list("conversation"), null, 1)], { type: "application/json" }), "conversations.json")}><DownloadIcon /> Export conversations</Button>
-        </Field>
-      </Card>
     </div>
   );
 }
@@ -295,110 +312,21 @@ function PowerBi({ s }: { s: AppSettings }) {
   );
 }
 
-/** The projects found in the projects folder, with their kept pages: refresh, open in Confluence. */
-function Projects() {
-  const { projects, error } = useProjectList();
-  const [busy, setBusy] = useState<string>();
-  const refresh = (id: string) => (setBusy(id), refreshProject(id).catch((e) => toast.error(errorText(e))).finally(() => setBusy(undefined)));
-  return (
-    <Card title="Projects" aside={<Button variant="outline" size="sm" disabled={!!busy} onClick={() => refresh("*")}>{busy === "*" ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />} Read the list again</Button>}>
-      <div className="text-[12.5px] text-muted-foreground">Each sub-folder of the projects folder is a project (its name). The pages of the projects chosen in the chat (top of the assistant) are given whole to it at the start of each conversation. They are read once and kept: "Refresh" after they change.</div>
-      {error && <ErrorBox>{error}</ErrorBox>}
-      {!projects && !error && <Loading />}
-      {projects?.map((p) => (
-        <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-2.5">
-          <FolderOpenIcon className="size-4 text-muted-foreground" />
-          <span className="w-56 truncate text-[14px] font-medium">{p.name}</span>
-          <span className="flex-1 text-[12.5px] text-muted-foreground">{p.error ? <span className="text-destructive">{p.error}</span> : p.pages === undefined ? "not read yet (read when first used)" : `${p.pages} pages · read ${new Date(p.at!).toLocaleString()}`}</span>
-          <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => refresh(p.id)}>{busy === p.id ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />} Refresh</Button>
-          {p.url && <Button variant="ghost" size="sm" asChild><a href={p.url} target="_blank" rel="noreferrer"><ExternalLinkIcon /> Open</a></Button>}
-        </div>
-      ))}
-      {projects && !projects.length && <div className="text-[13px] text-muted-foreground">No project: set the projects folder above (one sub-folder per project).</div>}
-    </Card>
-  );
-}
-
-function ConfluenceSettings({ s }: { s: AppSettings }) {
-  const save = useSave();
-  const c = s.confluence;
-  const folder = (label: string, key: "projectsFolderId" | "reportsFolderId" | "datasetsFolderId", env: string, hint: string) => (
-    <Field label={label} hint={`${hint} (${env}).`}>
-      <div className="flex items-center gap-2">
-        <div className="flex-1"><TextSetting value={c[key]} onSave={(v) => void save({ confluence: { [key]: v.trim() } })} mono placeholder="Folder id or link" /></div>
-        <TestButton path="/confluence/test" body={{ folderId: c[key] }} />
-      </div>
-    </Field>
-  );
-  return (
-    <div className="flex flex-col gap-5">
-      <Card title="Confluence" reset="confluence">
-        <Field label="Address" hint="e.g. https://<site>.atlassian.net/wiki"><TextSetting value={c.url} onSave={(v) => void save({ confluence: { url: v.trim() } })} mono /></Field>
-        <Field label="Email" hint="Your Atlassian account (Cloud). Empty: the token is a Data Center personal token."><TextSetting value={c.email} onSave={(v) => void save({ confluence: { email: v.trim() } })} /></Field>
-        <Field label="API token"><SecretInput set={c.keySet} onSave={(v) => void save({ confluence: { key: v } })} /></Field>
-        {folder("Projects folder", "projectsFolderId", "CONFLUENCE_PROJECTS_FOLDER_ID", "One sub-folder per project, named as the project")}
-        {folder("Reports folder", "reportsFolderId", "CONFLUENCE_REPORT_FOLDER_ID", "The team's reports: one page each (its name, link and description)")}
-        {folder("Models folder", "datasetsFolderId", "CONFLUENCE_DATASET_FOLDER_ID", "The team's semantic models: one page each")}
-      </Card>
-      <Projects />
-    </div>
-  );
-}
-
-/** The catalog of reports or models (Confluence pages): add, rename, describe, refresh, hide for me, remove. */
-function LibrarySettings({ kind }: { kind: LibraryKind }) {
-  const { entries, error } = useLibrary(kind);
-  const [hidden, setHidden] = useHidden(kind);
-  const [adding, setAdding] = useState(false);
-  const [busy, setBusy] = useState<string>();
-  const run = (key: string, f: () => Promise<unknown>, done?: string) => (setBusy(key), f().then(() => done && toast.success(done), (e) => toast.error(errorText(e))).finally(() => setBusy(undefined)));
-  const what = kind === "report" ? "reports" : "semantic models";
-  return (
-    <Card title={kind === "report" ? "Reports" : "Semantic models"} aside={<div className="flex gap-2"><Button variant="outline" size="sm" disabled={!!busy} onClick={() => run("list", () => refreshLibrary(kind))}>{busy === "list" ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />} Read again</Button><Button variant="dark" size="sm" onClick={() => setAdding(true)}><PlusIcon /> Add</Button></div>}>
-      <div className="text-[12.5px] text-muted-foreground">The team's {what}, one Confluence page each: its title is the name, its content the Power BI link and a description (what it is for — the assistants use it to choose). Hiding one hides it for you only.</div>
-      {error && <ErrorBox>{error}</ErrorBox>}
-      {!entries && !error && <Loading />}
-      {entries?.map((e) => {
-        const off = !!e.id && hidden.includes(e.id);
-        return (
-          <div key={e.pageId} className={cn("flex flex-col gap-2 rounded-2xl border p-3", off && "opacity-60")}>
-            <div className="flex items-center gap-2">
-              <input className="input h-8 flex-1 font-medium" defaultValue={e.name} onBlur={(x) => x.target.value.trim() && x.target.value.trim() !== e.name && run(e.pageId, () => libraryEdit.change(kind, e.pageId, { name: x.target.value.trim() }), "Renamed")} />
-              {kind === "report" && e.id && <Button variant="ghost" size="sm" disabled={!!busy} title="Read its structure again (kept in this browser)" onClick={() => run(e.pageId, async () => reportStructure(await openReport(e, true), true), "Structure read again")}>{busy === e.pageId ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />} Refresh</Button>}
-              {e.id && <Button variant="ghost" size="icon-sm" title={off ? "Show it in my lists" : "Hide it from my lists"} onClick={() => setHidden(off ? hidden.filter((x) => x !== e.id) : [...hidden, e.id!])}>{off ? <EyeIcon /> : <EyeOffIcon />}</Button>}
-              {e.url && <Button variant="ghost" size="icon-sm" asChild title="Open in Power BI"><a href={e.url} target="_blank" rel="noreferrer"><ExternalLinkIcon /></a></Button>}
-              {e.pageUrl && <Button variant="ghost" size="icon-sm" asChild title="Open the Confluence page"><a href={e.pageUrl} target="_blank" rel="noreferrer"><BookOpenTextIcon /></a></Button>}
-              <Button variant="ghost" size="icon-sm" title="Remove from the catalog" disabled={!!busy} onClick={() => confirm(`Remove "${e.name}" from the catalog (its Confluence page goes to the trash)?`) && run(e.pageId, () => libraryEdit.remove(kind, e.pageId), "Removed")}><Trash2Icon /></Button>
-            </div>
-            <textarea className="input h-auto min-h-14 py-1.5 text-[12.5px]" placeholder="What it is for, who uses it, what it shows…" defaultValue={e.description} onBlur={(x) => x.target.value.trim() !== e.description && run(e.pageId, () => libraryEdit.change(kind, e.pageId, { description: x.target.value }), "Description saved")} />
-            {e.error && <div className="text-[12px] text-destructive">{e.error}</div>}
-          </div>
-        );
-      })}
-      {entries && !entries.length && <div className="text-[13px] text-muted-foreground">No {what} yet: add one.</div>}
-      <AddDialog kind={kind} open={adding} onOpenChange={setAdding} onAdd={(link) => libraryEdit.add(kind, link)} />
-    </Card>
-  );
-}
-
 function Settings() {
   const s = useSettings();
-  // The tab in the address (?tab=reports: "Manage the list" of the screens' pickers).
+  // The tab in the address (?tab=ai).
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const tab = (search.tab ?? "general") as TabId;
+  const tab = (["general", "ai", "powerbi"].includes(search.tab ?? "") ? search.tab : "general") as TabId;
   const setTab = (t: TabId) => void navigate({ search: { tab: t }, replace: true });
-  const catalog = !!s?.confluence.catalogEdit;
   const tabs = [
     { id: "general" as const, label: "General", icon: <PaletteIcon /> },
     { id: "ai" as const, label: "AI", icon: <BotIcon /> },
     { id: "powerbi" as const, label: "Power BI", icon: <span className="text-[11px] font-bold">BI</span> },
-    { id: "confluence" as const, label: "Confluence", icon: <BookOpenTextIcon /> },
-    ...(catalog ? [{ id: "reports" as const, label: "Reports", icon: <BarChart3Icon /> }, { id: "models" as const, label: "Models", icon: <DatabaseIcon /> }] : []),
   ];
   return (
     <Workspace screen="settings" title="Settings" tabs={tabs} tab={tab} onTab={setTab}>
-      <div className="mx-auto max-w-4xl p-6">{!s ? <Loading /> : tab === "general" ? <General s={s} /> : tab === "ai" ? <Ai s={s} /> : tab === "powerbi" ? <PowerBi s={s} /> : tab === "reports" && catalog ? <LibrarySettings kind="report" /> : tab === "models" && catalog ? <LibrarySettings kind="dataset" /> : <ConfluenceSettings s={s} />}</div>
+      <div className="mx-auto max-w-4xl p-6">{!s ? <Loading /> : tab === "general" ? <General s={s} /> : tab === "ai" ? <Ai s={s} /> : <PowerBi s={s} />}</div>
     </Workspace>
   );
 }

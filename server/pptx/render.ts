@@ -1,6 +1,6 @@
 /**
  * Pictures of a PowerPoint's slides, as PowerPoint draws them: the file is put in the user's OneDrive
- * (a hidden "Hub previews" folder), converted to PDF by Microsoft (Graph `?format=pdf`), removed, and the
+ * (a hidden "Assistant previews" folder), converted to PDF by Microsoft (Graph `?format=pdf`), removed, and the
  * PDF's pages drawn by pdf.js in the headless browser. Only Microsoft is called. Each slide's picture is kept by
  * a fingerprint of what it shows: after a change only the slides that changed are drawn again, from a light copy
  * of the deck holding just them (a deck full of pictures is long to send and convert whole).
@@ -11,7 +11,7 @@ import { renderPdf } from "../capture/browser";
 import { Pptx } from "./ooxml";
 
 const cache = new Map<string, Promise<Buffer>>();
-const FOLDER = "Hub previews";
+const FOLDER = "Assistant previews";
 
 /** A Graph call again after the wait Microsoft asks for when it is busy (429, 503), a few times. */
 async function patient(call: () => Promise<Response>) {

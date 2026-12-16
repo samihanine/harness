@@ -13,7 +13,7 @@ export const ROLES: Record<string, string[]> = {
   card: ["Values"],
   cardVisual: ["Data"],
   multiRowCard: ["Values"],
-  lineChart: ["Category", "Y", "Series", "SmallMultiples", "Tooltips"],
+  lineChart: ["Category", "Y", "Y2", "Series", "SmallMultiples", "Tooltips"],
   areaChart: ["Category", "Y", "Series", "SmallMultiples", "Tooltips"],
   clusteredBarChart: ["Category", "Y", "Series", "SmallMultiples", "Tooltips"],
   clusteredColumnChart: ["Category", "Y", "Series", "SmallMultiples", "Tooltips"],
@@ -33,7 +33,7 @@ export const ROLES: Record<string, string[]> = {
   actionButton: [],
 };
 export const TYPE_NOTES =
-  "barChart = stacked bars, columnChart = stacked columns, clustered* = side by side, hundredPercentStacked* = 100 %; SmallMultiples = one small chart per value of a column (grid: format smallMultiplesLayout); slicer with several columns in Values = a hierarchy slicer (Zone > SubZone); textbox = free text (text, text_style); shape = a rectangle, line, oval… (shape, fill: a frame, a band, a separator); image = a picture from a public link (image_url); actionButton = a button with a text and/or a Power BI icon (text, icon, action)";
+  "barChart = stacked bars, columnChart = stacked columns, clustered* = side by side, hundredPercentStacked* = 100 %; lineChart Y2 = lines on a secondary axis (a % next to amounts: keep the lineChart, a lineClusteredColumnComboChart turns its Y into columns); several Category fields = a drill hierarchy (only the level marked active is drawn); SmallMultiples = one small chart per value of a column (grid: format smallMultiplesLayout); slicer with several columns in Values = a hierarchy slicer (Zone > SubZone); textbox = free text (text, text_style); shape = a rectangle, line, oval… (shape, fill: a frame, a band, a separator); image = a picture from a public link (image_url); actionButton = a button with a text and/or a Power BI icon (text, icon, action)";
 
 /** The icons of Power BI buttons (actionButton "icon"). */
 export const BUTTON_ICONS = ["blank", "leftArrow", "rightArrow", "reset", "back", "information", "help", "qna", "bookmark", "navigator"];
@@ -239,7 +239,11 @@ export function buildVisual(spec: VisualSpec, name: string, z: number, info: Mod
     };
     if (spec.action) visual.visualContainerObjects = { visualLink: [{ properties: buttonAction(spec.action) }] };
   }
-  if (spec.title) visual.visualContainerObjects = { ...(visual.visualContainerObjects as object), title: [{ properties: { show: lit("true"), text: textLiteral(spec.title) } }] };
+  if (spec.title) {
+    // A shape, text, picture or button's title is its name for the assistant, not a caption to show.
+    const decorative = ["shape", "textbox", "image", "actionButton"].includes(spec.type);
+    visual.visualContainerObjects = { ...(visual.visualContainerObjects as object), title: [{ properties: { show: lit(decorative ? "false" : "true"), text: textLiteral(spec.title) } }] };
+  }
   // A titled card or slicer would say its field twice (and a card's label is cut in a short box).
   if (spec.title && spec.type === "card") visual.objects = { ...(visual.objects as object), categoryLabels: [{ properties: { show: lit("false") } }] };
   if (spec.title && spec.type === "slicer") visual.objects = { ...(visual.objects as object), header: [{ properties: { show: lit("false") } }] };
@@ -367,13 +371,18 @@ export function formatOps(json: any, format: Format, field?: (spec: string) => u
       continue;
     }
     /** The entry of the object for a selector (none: the general one), added at the end when missing. */
-    const entry = (sel: unknown) => {
-      const at = list.findIndex((e) => JSON.stringify(e?.selector ?? null) === JSON.stringify(sel ?? null));
+    const entry = (sel: any) => {
+      let at = list.findIndex((e) => JSON.stringify(e?.selector ?? null) === JSON.stringify(sel ?? null));
+      // A per-row rule of the same field replaces the one it has (two rules on one field: the visual does not draw).
+      if (at < 0 && sel?.data && sel.metadata) at = list.findIndex((e) => e?.selector?.metadata === sel.metadata && e.selector.data?.[0]?.dataViewWildcard && !e.selector.id);
       if (at >= 0) return list[at];
       list.push({ properties: {}, ...(sel ? { selector: sel } : {}) });
       return list.at(-1);
     };
     const stateful = !only && STATEFUL[type]?.includes(o);
+    // A color from a measure on one field (conditional formatting): evaluated per row / data point, not once for the total.
+    const perRow = !!selector && (selector as any).metadata && Object.values(props).some((v) => v && typeof v === "object" && typeof (v as any).measure === "string");
+    if (perRow) selector = { data: [{ dataViewWildcard: { matchingOption: 1 } }], ...(selector as object) };
     for (const [p, value] of Object.entries(props)) {
       const t = known[p];
       if (!t) {
@@ -412,6 +421,22 @@ function seriesSelector(json: any, only: string, field?: (spec: string) => unkno
 
 /** What format results say about skipped names. */
 export const ignoredText = (ignored: string[]) => (ignored.length ? ` Ignored: ${ignored.join("; ")}.` : "");
+
+/** Sub-KPIs of a new card (cardVisual reference labels): a measure, its title and color, under one of the card's values. */
+export function referenceLabels(json: any, list: { under: string; measure: string; title?: string; color?: string }[], field: (spec: string) => any) {
+  if (json?.visual?.visualType !== "cardVisual") throw new Error("reference_labels go on a cardVisual.");
+  const objects = (json.visual.objects ??= {});
+  for (const r of list) {
+    const metadata = (seriesSelector(json, r.under, field) as { metadata?: string }).metadata;
+    if (!metadata) throw new Error(`reference_labels.under: a measure of the card, as [Measure], not ${r.under}`);
+    const id = `field-${crypto.randomUUID()}`;
+    const order = (objects.referenceLabel ?? []).filter((e: any) => e.selector?.metadata === metadata && e.selector?.id).length;
+    const wild = { data: [{ dataViewWildcard: { matchingOption: 0 } }], metadata, id };
+    (objects.referenceLabel ??= []).push({ properties: { value: { expr: field(r.measure) } }, selector: { ...wild, order } });
+    if (r.title !== undefined) (objects.referenceLabelTitle ??= []).push({ properties: { titleContentType: textLiteral("custom"), titleText: textLiteral(r.title) }, selector: { metadata, id } });
+    if (r.color) (objects.referenceLabelValue ??= []).push({ properties: { valueFontColor: expression("color", /^\[/.test(r.color.trim()) ? { measure: r.color } : r.color, field) }, selector: wild });
+  }
+}
 
 /** page.json operations for the page's colors: background (behind the visuals) and wallpaper (around the page). */
 export function pageFormatOps(json: any, format: { background?: string; wallpaper?: string }) {

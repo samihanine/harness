@@ -1,0 +1,98 @@
+/**
+ * Resources: SharePoint / OneDrive documents given by their link (Graph `/shares`), read as markdown and kept whole in
+ * `resource.markdown` (the AI reads them in SQL). A folder's link adds each of its files (direct children; pages of a
+ * site are not documents). "Refresh" reads them again when they changed.
+ */
+import { graph, request } from "../ms/api";
+import { currentUserId, row, rows, run, sqlite } from "../db";
+import { READABLE, toMarkdown } from "./markdown";
+
+type DriveItem = { id: string; name: string; webUrl: string; size?: number; lastModifiedDateTime?: string; file?: { mimeType?: string }; folder?: { childCount: number }; parentReference?: { driveId: string } };
+
+/** Graph's share id of a link (`u!` + base64url). */
+const shareId = (url: string) => `u!${Buffer.from(url.trim()).toString("base64").replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-")}`;
+
+async function itemOf(url: string): Promise<DriveItem> {
+  try {
+    return await graph<DriveItem>(`/shares/${shareId(url)}/driveItem`);
+  } catch (e) {
+    throw new Error(`This link cannot be opened with your Microsoft account (${e instanceof Error ? e.message : e}). Give the link of a SharePoint or OneDrive file or folder.`);
+  }
+}
+
+async function contentOf(driveId: string, itemId: string) {
+  const r = await request("graph", `/drives/${driveId}/items/${itemId}/content`);
+  if (!r.ok) throw new Error(`The file could not be downloaded (${r.status})`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+/** Reads one file into its row (markdown, size, date); the error is kept on the row when it cannot be read. */
+async function readInto(id: number, item: DriveItem) {
+  const driveId = item.parentReference?.driveId;
+  try {
+    if (!driveId) throw new Error("No drive");
+    if (!READABLE.test(item.name)) throw new Error("This kind of file is not read (pdf, Word, Excel, CSV, PowerPoint, text, markdown, HTML, JSON are).");
+    const md = await toMarkdown(item.name, await contentOf(driveId, item.id));
+    run("UPDATE resource SET markdown = ?, characters = ?, modified_at = ?, last_refresh = CURRENT_TIMESTAMP, error = NULL, drive_id = ?, item_id = ? WHERE id = ?", md, md.length, item.lastModifiedDateTime ?? null, driveId, item.id, id);
+  } catch (e) {
+    run("UPDATE resource SET error = ?, last_refresh = CURRENT_TIMESTAMP, drive_id = ?, item_id = ? WHERE id = ?", e instanceof Error ? e.message : String(e), driveId ?? null, item.id, id);
+  }
+}
+
+const typeOf = (name: string) => name.split(".").pop()?.toLowerCase() ?? null;
+
+/** Adds a document, or each file of a folder: returns the new rows' ids. */
+export async function addResource(url: string, o: { description?: string; public?: boolean } = {}): Promise<number[]> {
+  const item = await itemOf(url);
+  const insert = (i: DriveItem, folder?: string) =>
+    sqlite
+      .query<{ id: number }, any[]>("INSERT INTO resource (name, type, description, url, folder_url, drive_id, item_id, owner_id, public) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id")
+      .get(i.name, typeOf(i.name), o.description ?? null, i.webUrl, folder ?? null, i.parentReference?.driveId ?? null, i.id, currentUserId(), o.public === false ? 0 : 1)!.id;
+  if (!item.folder) {
+    if (/\.aspx$/i.test(item.name)) throw new Error("SharePoint pages (.aspx) are not taken: give the link of a document or of a folder.");
+    const known = row<{ id: number }>("SELECT id FROM resource WHERE item_id = ? AND (public = 1 OR owner_id = ?)", item.id, currentUserId());
+    if (known) return [known.id];
+    const id = insert(item);
+    await readInto(id, item);
+    return [id];
+  }
+  const driveId = item.parentReference?.driveId;
+  const children: DriveItem[] = [];
+  for (let next: string | undefined = `/drives/${driveId}/items/${item.id}/children?$top=200`; next; ) {
+    const page: { value: DriveItem[]; "@odata.nextLink"?: string } = await graph(next);
+    children.push(...page.value);
+    next = page["@odata.nextLink"];
+  }
+  const ids: number[] = [];
+  for (const c of children.filter((x) => x.file && !/\.aspx$/i.test(x.name))) {
+    if (row("SELECT 1 FROM resource WHERE item_id = ? AND (public = 1 OR owner_id = ?)", c.id, currentUserId())) continue;
+    const id = insert({ ...c, parentReference: { driveId: driveId! } }, item.webUrl);
+    ids.push(id);
+  }
+  // Read side by side, a few at a time.
+  const queue = [...ids];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let id = queue.shift(); id; id = queue.shift()) {
+      const r = row<{ drive_id: string; item_id: string; name: string }>("SELECT drive_id, item_id, name FROM resource WHERE id = ?", id)!;
+      const c = children.find((x) => x.id === r.item_id)!;
+      await readInto(id, { ...c, parentReference: { driveId: r.drive_id } });
+    }
+  }));
+  return ids;
+}
+
+/** Reads a resource again when its file changed (or always with `force`). */
+export async function refreshResource(id: number, force = false) {
+  const r = row<{ drive_id: string | null; item_id: string | null; url: string; modified_at: string | null; markdown: string | null }>("SELECT drive_id, item_id, url, modified_at, markdown FROM resource WHERE id = ?", id);
+  if (!r) throw new Error(`No resource ${id}`);
+  const item = r.drive_id && r.item_id ? await graph<DriveItem>(`/drives/${r.drive_id}/items/${r.item_id}`).catch(() => itemOf(r.url)) : await itemOf(r.url);
+  if (!force && r.markdown && item.lastModifiedDateTime === r.modified_at) return run("UPDATE resource SET last_refresh = CURRENT_TIMESTAMP WHERE id = ?", id);
+  await readInto(id, { ...item, parentReference: { driveId: item.parentReference?.driveId ?? r.drive_id! } });
+}
+
+/** The resources' list as the AI first sees it (names and sizes; the markdown is read in SQL). */
+export const resourceList = (ids?: number[]) =>
+  rows<{ id: number; name: string; type: string | null; description: string | null; characters: number | null; error: string | null }>(
+    `SELECT id, name, type, description, characters, error FROM resource WHERE (public = 1 OR owner_id = ?)${ids ? ` AND id IN (${ids.map(Number).join(",") || "0"})` : ""} ORDER BY name`,
+    currentUserId(),
+  );

@@ -1,4 +1,4 @@
-/** Calls to the Hub server (/api): JSON in and out, errors as readable messages. */
+/** Calls to the Assistant server (/api): JSON in and out, errors as readable messages. */
 import type { FileRef } from "@shared/types";
 
 export class ApiError extends Error {

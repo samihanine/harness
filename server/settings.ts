@@ -1,12 +1,13 @@
 /**
  * The settings, kept by the server: the .env file (and the environment) gives the defaults, the changes
  * made in Settings are saved in .local/settings.json (readable by the user only) and win over them; a
- * reset forgets the changes of a part, back to the .env values. Secrets (AI keys, Confluence token) stay
+ * reset forgets the changes of a part, back to the .env values. Secrets (AI keys) stay
  * here and are never sent to the browser, which sees `publicSettings()` only.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { freshestCredentials } from "./llm/maia-web";
 import { SCREENS, type Provider, type PublicSettings, type ScreenId, type SettingsPatch } from "@shared/types";
 
 export const DATA_DIR = process.env.HUB_DATA_DIR ?? join(process.cwd(), ".local");
@@ -38,19 +39,11 @@ export type Settings = {
     maxSteps: number;
     anthropicKey: string;
     maia: { url: string; clientId: string; clientSecret: string; maison: string; useCaseId: string; environment: string };
+    /** MAIA web: the pasted .env text with the Okta tokens (server/llm/maia-web.ts). */
+    maiaWeb: { env: string };
     claudeCode: { baseUrl: string; headers: string; keyHelper: string; key: string };
   };
   powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number };
-  /** Three root folders: projects (a sub-folder each), the reports' catalog and the models' catalog (a page each). */
-  confluence: { url: string; email: string; key: string; projectsFolderId: string; reportsFolderId: string; datasetsFolderId: string };
-};
-
-/** A folder or page id from what was given: the id itself, or a link (…/folder/123…, …/pages/123…). */
-export const folderIdOf = (v: string) => v.match(/\/(?:folder|pages)\/(\d+)/)?.[1] ?? v.trim();
-/** A folder id from the environment (an id or a Confluence link), empty when it is not one. */
-const envFolder = (name: string) => {
-  const id = folderIdOf(env[name] ?? "");
-  return /^\d+$/.test(id) ? id : "";
 };
 
 const env = process.env;
@@ -65,10 +58,10 @@ const defaults = (): Settings => ({
     maxSteps: num(env.HUB_AI_MAX_STEPS, 40),
     anthropicKey: env.ANTHROPIC_API_KEY ?? env.CLAUDE_API_KEY ?? "",
     maia: { url: env.MAIA_URL || "https://genapi.lvmh.com", clientId: env.MAIA_CLIENT_ID ?? "", clientSecret: env.MAIA_CLIENT_SECRET ?? "", maison: env.MAIA_MAISON || "GRP", useCaseId: env.MAIA_USE_CASE || "hub", environment: env.MAIA_ENVIRONMENT || "PRD" },
+    maiaWeb: { env: env.VITE_MAIA_BEARER && env.VITE_MAIA_TOKENID ? `VITE_MAIA_BEARER=${env.VITE_MAIA_BEARER}\nVITE_MAIA_TOKENID=${env.VITE_MAIA_TOKENID}` : "" },
     claudeCode: { baseUrl: env.ANTHROPIC_BASE_URL && !/api\.anthropic\.com/.test(env.ANTHROPIC_BASE_URL) ? env.ANTHROPIC_BASE_URL : "", headers: env.ANTHROPIC_CUSTOM_HEADERS ?? "", keyHelper: env.OKTA_SCRIPT ?? "", key: "" },
   },
   powerbi: { maxRows: num(env.HUB_DAX_MAX_ROWS, 2000), timeoutMs: num(env.HUB_DAX_TIMEOUT_MS, 20_000), concurrency: num(env.HUB_DAX_CONCURRENCY, 2), cacheMs: num(env.HUB_DAX_CACHE_MS, 60_000) },
-  confluence: { url: env.CONFLUENCE_API_URL ?? "", email: env.CONFLUENCE_EMAIL ?? "", key: env.CONFLUENCE_API_KEY ?? "", projectsFolderId: envFolder("CONFLUENCE_PROJECTS_FOLDER_ID"), reportsFolderId: envFolder("CONFLUENCE_REPORT_FOLDER_ID"), datasetsFolderId: envFolder("CONFLUENCE_DATASET_FOLDER_ID") },
 });
 
 /** Settings a .env value gives (shown in Settings: "from .env"). */
@@ -83,15 +76,10 @@ const ENV_KEYS: Record<string, string[]> = {
   "ai.maia.maison": ["MAIA_MAISON"],
   "ai.maia.useCaseId": ["MAIA_USE_CASE"],
   "ai.maia.environment": ["MAIA_ENVIRONMENT"],
+  "ai.maiaWeb.env": ["VITE_MAIA_BEARER", "VITE_MAIA_TOKENID"],
   "ai.claudeCode.baseUrl": ["ANTHROPIC_BASE_URL"],
   "ai.claudeCode.keyHelper": ["OKTA_SCRIPT"],
   "powerbi.maxRows": ["HUB_DAX_MAX_ROWS"],
-  "confluence.url": ["CONFLUENCE_API_URL"],
-  "confluence.email": ["CONFLUENCE_EMAIL"],
-  "confluence.key": ["CONFLUENCE_API_KEY"],
-  "confluence.projectsFolderId": ["CONFLUENCE_PROJECTS_FOLDER_ID"],
-  "confluence.reportsFolderId": ["CONFLUENCE_REPORT_FOLDER_ID"],
-  "confluence.datasetsFolderId": ["CONFLUENCE_DATASET_FOLDER_ID"],
 };
 
 /** Only the changes made in Settings (merged over the defaults at each start). */
@@ -121,8 +109,17 @@ async function save() {
   current = merge(defaults(), saved);
 }
 
-/** Whether the reports' and models' catalog can be changed from the app (CONFLUENCE_CATALOG_EDIT). */
-export const catalogEditable = () => /^(1|true|yes)$/i.test(env.CONFLUENCE_CATALOG_EDIT ?? "");
+/**
+ * The MAIA web tokens: those pasted in Settings or those of the .env file (read again each time, as the
+ * tokens change every ~30 min), whichever expire last.
+ */
+export function maiaWebCredentials(s: Settings) {
+  let file = "";
+  try {
+    file = readFileSync(join(process.cwd(), ".env"), "utf8");
+  } catch {}
+  return freshestCredentials(s.ai.maiaWeb.env, file);
+}
 
 export async function publicSettings(): Promise<PublicSettings> {
   const s = await settings();
@@ -135,10 +132,13 @@ export async function publicSettings(): Promise<PublicSettings> {
       maxSteps: s.ai.maxSteps,
       anthropic: { keySet: !!s.ai.anthropicKey },
       maia: { url: s.ai.maia.url, clientIdSet: !!s.ai.maia.clientId, clientSecretSet: !!s.ai.maia.clientSecret, maison: s.ai.maia.maison, useCaseId: s.ai.maia.useCaseId, environment: s.ai.maia.environment },
+      maiaWeb: (() => {
+        const c = maiaWebCredentials(s);
+        return { envSet: !!c, expiresAt: c?.expiresAt, user: c?.user };
+      })(),
       claudeCode: { baseUrl: s.ai.claudeCode.baseUrl, headers: s.ai.claudeCode.headers, keyHelper: s.ai.claudeCode.keyHelper, keySet: !!s.ai.claudeCode.key },
     },
     powerbi: s.powerbi,
-    confluence: { url: s.confluence.url, email: s.confluence.email, keySet: !!s.confluence.key, projectsFolderId: s.confluence.projectsFolderId, reportsFolderId: s.confluence.reportsFolderId, datasetsFolderId: s.confluence.datasetsFolderId, catalogEdit: catalogEditable() },
     env: Object.entries(ENV_KEYS).filter(([, keys]) => keys.some((k) => env[k])).map(([path]) => path),
   };
 }
@@ -146,21 +146,19 @@ export async function publicSettings(): Promise<PublicSettings> {
 /** Applies a change from Settings; an empty secret leaves the current one as it is. */
 export async function updateSettings(patch: SettingsPatch) {
   await settings();
-  const { anthropicKey, maia, claudeCode, ...ai } = patch.ai ?? {};
+  const { anthropicKey, maia, maiaWeb, claudeCode, ...ai } = patch.ai ?? {};
   const filled = <T extends Record<string, unknown>>(o: T | undefined) => (o ? Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== undefined && !(v === "" && /key|secret|clientId/i.test(k)))) : undefined);
-  const c = patch.confluence;
   saved = merge(saved, {
     general: patch.general,
-    ai: { ...ai, ...(anthropicKey ? { anthropicKey } : {}), maia: filled(maia), claudeCode: filled(claudeCode) },
+    ai: { ...ai, ...(anthropicKey ? { anthropicKey } : {}), maia: filled(maia), ...(maiaWeb?.env?.trim() ? { maiaWeb: { env: maiaWeb.env.trim() } } : {}), claudeCode: filled(claudeCode) },
     powerbi: patch.powerbi,
-    confluence: c && filled(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, /FolderId$/.test(k) && typeof v === "string" ? folderIdOf(v) : v]))),
   });
   await save();
   return publicSettings();
 }
 
-/** Forgets the changes of a part of the settings (general, ai, powerbi, confluence): back to the .env values. */
-export async function resetSettings(part: "general" | "ai" | "powerbi" | "confluence") {
+/** Forgets the changes of a part of the settings (general, ai, powerbi): back to the .env values. */
+export async function resetSettings(part: "general" | "ai" | "powerbi") {
   await settings();
   delete saved![part];
   await save();

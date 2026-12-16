@@ -12,7 +12,7 @@ import type { ScreenId } from "@shared/types";
 export type Tab<T extends string> = { id: T; label: string; icon?: ReactNode; count?: number };
 
 export function Workspace<T extends string>(o: {
-  screen: ScreenId | "settings";
+  screen: ScreenId | "settings" | "library";
   title: string;
   /** The chosen item (a picker) next to the title. */
   item?: ReactNode;

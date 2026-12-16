@@ -7,19 +7,19 @@ import { errorText, post } from "@/lib/api";
 import { useLocal } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
-export function DaxConsole({ models }: { models: { id: string; groupId?: string; name: string }[] }) {
-  const [picked, setPicked] = useLocal("dax:model", "");
+export function DaxConsole({ models }: { models: { id: number; name: string }[] }) {
+  const [picked, setPicked] = useLocal<number>("dax:model", 0);
   const model = models.find((m) => m.id === picked) ?? models[0];
   const [query, setQuery] = useLocal(`dax:${model?.id}`, "EVALUATE\nTOPN(10, INFO.VIEW.TABLES())");
   const [rows, setRows] = useState<Record<string, unknown>[]>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  if (!model) return <Empty title="No semantic model">Add one in the Sources tab.</Empty>;
+  if (!model) return <Empty title="No semantic model">Add one in the Library.</Empty>;
   const run = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      setRows(await post("/dax", { id: model.id, groupId: model.groupId, query }));
+      setRows(await post("/dax", { datasetId: model.id, query }));
     } catch (e) {
       setError(errorText(e));
     } finally {

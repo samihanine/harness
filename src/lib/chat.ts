@@ -1,33 +1,35 @@
 /**
- * A screen's chat with its agent (the server runs it): the message goes to POST /api/chat with what the
- * screen shows (scope), the answer streams back as events — text, tool steps, questions with buttons,
- * effects on the screen (a new document, a report to reload) and browser actions the server asks for
- * (the embedded report is here), answered at once. Conversations are kept in this browser; the open one is
- * in the address (?c=…), so each tab has its own. Each conversation runs on its own: another can be started
- * or opened while one is answering. A conversation keeps the report's view (page, filters) of its last
+ * A screen's chat with its agent (the server runs it): the message goes to POST /api/chat with the screen's element
+ * and what the user chose (scope), the answer streams back as events — text, tool steps, questions with buttons,
+ * effects on the screen (an element created, a report to reload) and browser actions the server asks for (the
+ * embedded report is here), answered at once. Conversations and their messages are kept in the server's database;
+ * the open one is in the address (?c=…), so each tab has its own. Each conversation runs on its own: another can be
+ * started or opened while one is answering. A conversation keeps the report's view (page, filters) of its last
  * answer and shows it again when it is opened.
  */
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import type { ChatEvent, ChatItem, ChatScope, FileRef, ScreenId } from "@shared/types";
-import { download, errorText, post } from "./api";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { ChatEvent, ChatItem, ChatScope, FileRef, ItemRef, ScreenId } from "@shared/types";
+import { download, errorText, get, patch, post } from "./api";
 import { describeError } from "@/tools/browser/report-actions";
-import { ensureFiles, item, projectsOf, readLocal, remove, save, useItems, writeLocal, type Stored } from "./store";
-import { modelsFor } from "./items";
+import { chosenResources, ensureFiles, readLocal, writeLocal } from "./store";
 import { useScreenSearch } from "./params";
-
+import { dbChanged } from "./db";
 
 export type BrowserActions = Record<string, (args: any) => Promise<unknown>>;
-type Conversation = Stored["conversation"];
 type Assistant = Extract<ChatItem, { kind: "assistant" }>;
+export type ConversationRow = { id: string; screen: ScreenId; item_kind: string | null; item_id: string | null; title: string; rating: "up" | "down" | null; comment: string | null; resources: string | null; inspirations: string | null; created_at: string; updated_at: string };
+type Conversation = ConversationRow & { items: ChatItem[] };
 
-/* ------------------------- Runs (one per conversation) ------------------------- */
+/* ------------------- Conversations (the server's) and runs (this tab's) ------------------- */
 
 type Run = { abort: AbortController; status?: string };
 const runs = new Map<string, Run>();
-const runListeners = new Set<() => void>();
-let runsVersion = 0;
-const changed = () => (runsVersion++, runListeners.forEach((l) => l()));
-const useRuns = () => useSyncExternalStore((l) => (runListeners.add(l), () => void runListeners.delete(l)), () => runsVersion);
+/** Messages of the conversations opened here (a running one: as it streams). */
+const messages = new Map<string, ChatItem[]>();
+const listeners = new Set<() => void>();
+let version = 0;
+const changed = () => (version++, listeners.forEach((l) => l()));
+const useVersion = () => useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), () => version);
 
 const transcript = (items: ChatItem[]) =>
   items
@@ -37,8 +39,10 @@ const transcript = (items: ChatItem[]) =>
 
 export type ChatOptions = {
   screen: ScreenId;
-  item: string;
-  scope: () => ChatScope | Promise<ChatScope>;
+  /** The element the screen shows (the assistant may change it when it is the user's). */
+  item?: ItemRef;
+  /** More of the scope: inspirations, files, Teams… (the documents chosen in the chat are added). */
+  scope?: () => Partial<ChatScope> | Promise<Partial<ChatScope>>;
   actions?: () => BrowserActions;
   onEffect?: (name: string, data: unknown) => void;
   /** The report's view now (a bookmark state), kept with the conversation after each answer. */
@@ -47,24 +51,48 @@ export type ChatOptions = {
   restoreView?: (state: string) => Promise<void>;
 };
 
+const itemKey = (i?: ItemRef) => (i ? `${i.kind}:${i.id}` : "none");
+
 export function useChat(o: ChatOptions) {
-  useRuns();
-  const all = useItems("conversation");
+  useVersion();
   const [search, setSearch] = useScreenSearch();
-  const lastKey = (item: string) => `chat:${o.screen}:${item}`;
+  const lastKey = (item?: ItemRef) => `chat:${o.screen}:${itemKey(item)}`;
   const currentId = search.c ?? readLocal(lastKey(o.item), "");
   const opts = useRef(o);
   opts.current = o;
 
-  // Every conversation of the assistant (all items), the latest first.
-  const conversations = (all ?? []).filter((c) => c.screen === o.screen).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const conversation = conversations.find((c) => c.id === currentId && c.item === o.item);
+  // Every conversation of the assistant (all items), the latest first; read again after each answer.
+  const [list, setList] = useState<ConversationRow[]>([]);
+  const [listVersion, setListVersion] = useState(0);
+  useEffect(() => void get<ConversationRow[]>(`/conversations?screen=${o.screen}`).then(setList, () => undefined), [o.screen, listVersion]);
+  const refreshList = useCallback(() => setListVersion((n) => n + 1), []);
 
-  /** Opens a conversation (of another item: that item is shown too), or a new one (""). */
+  // The open conversation's messages (read once, then kept here).
+  const [meta, setMeta] = useState<ConversationRow & { view?: string | null }>();
+  useEffect(() => {
+    setMeta(undefined);
+    if (!currentId) return;
+    let cancelled = false;
+    get<ConversationRow & { view?: string | null; items: ChatItem[] }>(`/conversations/${currentId}`).then(
+      (c) => {
+        if (cancelled) return;
+        if (!runs.has(c.id)) messages.set(c.id, c.items);
+        setMeta(c);
+        changed();
+      },
+      () => undefined,
+    );
+    return () => void (cancelled = true);
+  }, [currentId]);
+  const items = messages.get(currentId) ?? [];
+  const row = meta?.id === currentId ? meta : list.find((c) => c.id === currentId);
+  const conversation: Conversation | undefined = row ? { ...row, items } : runs.has(currentId) || items.length ? { id: currentId, screen: o.screen, item_kind: null, item_id: null, title: items.find((i) => i.kind === "user")?.text.slice(0, 80) ?? "Conversation", rating: null, comment: null, resources: null, inspirations: null, created_at: "", updated_at: "", items } : undefined;
+
+  /** Opens a conversation (of another element: the screen shows it too), or a new one (""). */
   const select = useCallback(
-    (id: string, itemId?: string) => {
-      writeLocal(lastKey(itemId ?? opts.current.item), id);
-      setSearch({ c: id || undefined, ...(itemId && itemId !== opts.current.item ? { item: itemId } : {}) });
+    (id: string, item?: string) => {
+      writeLocal(lastKey(opts.current.item), id);
+      setSearch({ c: id || undefined, ...(item && item !== String(opts.current.item?.id ?? "") ? { item } : {}) });
     },
     [setSearch], // eslint-disable-line react-hooks/exhaustive-deps
   );
@@ -73,25 +101,23 @@ export function useChat(o: ChatOptions) {
   // The view of an opened conversation shown again (once per opening).
   const restored = useRef<string>(undefined);
   useEffect(() => {
-    if (!conversation?.view || restored.current === conversation.id || runs.has(conversation.id)) return;
-    restored.current = conversation.id;
-    void opts.current.restoreView?.(conversation.view).catch(() => undefined);
-  }, [conversation?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!meta?.view || restored.current === meta.id || runs.has(meta.id)) return;
+    restored.current = meta.id;
+    void opts.current.restoreView?.(meta.view).catch(() => undefined);
+  }, [meta?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const send = useCallback(
     async (text: string, files: FileRef[] = []) => {
-      const { screen, item: itemId } = opts.current;
+      const { screen, item } = opts.current;
       if ((currentId && runs.has(currentId)) || (!text.trim() && !files.length)) return;
-      const existing = currentId ? await item("conversation", currentId) : undefined;
-      const now = new Date().toISOString();
-      let conv: Conversation = existing && existing.item === itemId ? existing : { id: crypto.randomUUID(), screen, item: itemId, title: text.slice(0, 60) || files[0]?.name || "Conversation", items: [], updatedAt: now, createdAt: now };
-      const history = transcript(conv.items);
+      const id = currentId || crypto.randomUUID();
+      const before = messages.get(id) ?? [];
+      const history = transcript(before);
       const answer: Assistant = { kind: "assistant", text: "", tools: [], running: true };
-      conv = { ...conv, items: [...conv.items, { kind: "user", text, files: files.length ? files : undefined }, answer], updatedAt: now };
-      const id = conv.id;
+      const list = [...before, { kind: "user" as const, text, files: files.length ? files : undefined }, answer];
+      messages.set(id, list);
       restored.current = id;
       select(id);
-      await save("conversation", conv);
       const run: Run = { abort: new AbortController(), status: "Thinking…" };
       runs.set(id, run);
       changed();
@@ -99,21 +125,10 @@ export function useChat(o: ChatOptions) {
       const ctrl = run.abort;
       // A note written after tool steps starts a new paragraph.
       let afterTool = false;
-      // Saved as it streams (a few times a second at most), over the latest copy (rating, view…).
-      let last = 0;
-      const update = async (force = false) => {
-        if (!force && Date.now() - last < 250) return;
-        last = Date.now();
-        const kept = (await item("conversation", id)) ?? conv;
-        conv = { ...kept, items: [...conv.items.slice(0, -1), { ...answer, tools: [...answer.tools] }], updatedAt: new Date().toISOString() };
-        await save("conversation", conv);
-      };
+      const update = () => (messages.set(id, [...list.slice(0, -1), { ...answer, tools: [...answer.tools] }]), changed());
       try {
-        const base = await opts.current.scope();
-        // With the projects chosen in the chat header, and the models already read (not read again).
-        const projects = projectsOf() ?? [];
-        const ids = [base.report?.datasetId, base.dataset?.id, ...(base.datasets ?? []).map((d) => d.id)];
-        const scope: ChatScope = { ...base, projects, models: { ...(await modelsFor(ids)), ...(base.models ?? {}) } };
+        const extra = (await opts.current.scope?.()) ?? {};
+        const scope: ChatScope = { ...extra, item: extra.item ?? item, resources: extra.resources ?? chosenResources(screen) };
         await ensureFiles([...files, ...(scope.files ?? [])]);
         const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversationId: id, screen, message: text, files, scope, transcript: history || undefined }) });
         if (!r.ok || !r.body) throw new Error((await r.text()) || `Error ${r.status}`);
@@ -142,14 +157,16 @@ export function useChat(o: ChatOptions) {
       } finally {
         answer.running = false;
         for (const t of answer.tools) if (t.status === "running") t.status = "error";
-        await update(true);
+        update();
         // The report's view kept with the conversation (shown again when it is opened).
-        if (opts.current.item === itemId && opts.current.view) {
+        if (itemKey(opts.current.item) === itemKey(item) && opts.current.view) {
           const view = await opts.current.view().catch(() => undefined);
-          if (view) await save("conversation", { ...((await item("conversation", id)) ?? conv), view });
+          if (view) await patch(`/conversations/${id}`, { view }).catch(() => undefined);
         }
         runs.delete(id);
         changed();
+        refreshList();
+        dbChanged();
       }
 
       async function handle(e: ChatEvent) {
@@ -169,59 +186,65 @@ export function useChat(o: ChatOptions) {
             i >= 0 ? (answer.tools[i] = step) : answer.tools.push(step);
             afterTool = true;
             setStatus(e.status === "running" ? toolLabel(e.name) : "Thinking…");
+            // The tables may have changed: the screen reads them again.
+            if (e.status !== "running") dbChanged();
             return update();
           }
           case "client_tool": {
-            // The screen may now show another item (the user switched): its report is not this conversation's.
-            const here = opts.current.item === itemId;
+            // The screen may now show another element (the user switched): its report is not this conversation's.
+            const here = itemKey(opts.current.item) === itemKey(item) || !item;
             const action = here ? opts.current.actions?.()[e.name] : undefined;
-            const reply = action ? await action(e.args).then((result) => ({ result: result ?? null }), (err) => ({ error: describeError(err) })) : { error: here ? `This screen cannot do "${e.name}" (open the report first).` : "The user opened another item on this screen: this conversation's report is not shown any more. Say so and stop." };
+            const reply = action ? await action(e.args).then((result) => ({ result: result ?? null }), (err) => ({ error: describeError(err) })) : { error: here ? `This screen cannot do "${e.name}" (open the report first).` : "The user opened another element on this screen: this conversation's report is not shown any more. Say so and stop." };
             await post("/chat/tool-result", { callId: e.callId, ...reply }).catch(() => undefined);
             return;
           }
           case "effect":
             if (e.name === "ask") answer.ask = e.data as Assistant["ask"];
-            else if (opts.current.item === itemId) opts.current.onEffect?.(e.name, e.data);
-            return update(true);
+            else if (!item || itemKey(opts.current.item) === itemKey(item) || e.name === "item") opts.current.onEffect?.(e.name, e.data);
+            return update();
           case "error":
             answer.error = e.error;
-            return update(true);
+            return update();
           case "done":
           case "start":
             return;
         }
       }
     },
-    [currentId, select],
+    [currentId, select, refreshList],
   );
 
   const stop = useCallback(() => runs.get(currentId)?.abort.abort(), [currentId]);
   const deleteConversation = useCallback(
     async (id: string) => {
       runs.get(id)?.abort.abort();
-      await remove("conversation", id);
-      await fetch(`/api/chat/${id}`, { method: "DELETE" }).catch(() => undefined);
+      await fetch(`/api/conversations/${id}`, { method: "DELETE" }).catch(() => undefined);
+      messages.delete(id);
+      refreshList();
       if (id === currentId) newConversation();
     },
-    [currentId, newConversation],
+    [currentId, newConversation, refreshList],
   );
   /** The user's feedback on the open conversation. */
-  const rate = useCallback(async (patch: Pick<Conversation, "rating" | "comment">) => {
+  const rate = useCallback(async (p: { rating?: "up" | "down" | null; comment?: string | null }) => {
     if (!conversation) return;
-    await save("conversation", { ...((await item("conversation", conversation.id)) ?? conversation), ...patch });
-  }, [conversation]);
+    await patch(`/conversations/${conversation.id}`, p);
+    setMeta((m) => (m ? { ...m, ...p } : m));
+    refreshList();
+  }, [conversation?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   /** The open conversation as a JSON file: messages, steps, rating and comment. */
-  const exportJson = useCallback(() => {
+  const exportJson = useCallback(async () => {
     if (!conversation) return;
-    const name = `${conversation.screen}-${conversation.title.replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 40)}-${conversation.updatedAt.slice(0, 10)}.json`;
-    const { view: _view, ...rest } = conversation;
+    const full = await get<Record<string, unknown>>(`/conversations/${conversation.id}`);
+    const { view: _view, ...rest } = full;
+    const name = `${conversation.screen}-${conversation.title.replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 40)}-${String(conversation.updated_at).slice(0, 10)}.json`;
     download(new Blob([JSON.stringify({ ...rest, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" }), name);
-  }, [conversation]);
+  }, [conversation?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const running = !!currentId && runs.has(currentId);
   return {
     conversation,
-    conversations,
+    conversations: list,
     send,
     stop,
     running,
@@ -239,14 +262,15 @@ export function useChat(o: ChatOptions) {
 /** What a running tool is doing, in words. */
 export const toolLabel = (name: string) =>
   ({
-    look_at_report: "Looking at the report…",
-    look_at_deck: "Drawing the slides…",
-    look_at_slides: "Drawing the slides…",
+    sql: "Working on the tables…",
+    describe_tables: "Reading the tables…",
     run_dax: "Querying the model…",
-    model_structure: "Reading the model…",
-    save_report: "Saving the report…",
-    capture_powerbi: "Taking a picture of the report…",
-    sql: "Running SQL…",
-    load_dax: "Loading data…",
-    read_view: "Reading the report…",
+    get_page_screenshot: "Taking a picture of the report…",
+    get_visual_data: "Reading a visual's data…",
+    get_slide_screenshot: "Drawing the slides…",
+    get_table_data: "Computing the table…",
+    create_report: "Creating the report…",
+    import_file: "Importing the file…",
+    read_powerpoint: "Reading the PowerPoint…",
+    undo: "Undoing…",
   })[name] ?? "Working…";

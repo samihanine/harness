@@ -5,12 +5,14 @@
  * files (asset:…) or the app's files (file:…); a Power BI view is a picture of the report taken now.
  */
 import PptxGenJS from "pptxgenjs";
-import { parseLink } from "@shared/links";
-import { deckHtml, parseSlides, resolveSlide, slideHtml, SLIDE, templateOf, type Template, type TextStyle } from "@shared/slides";
-import { captureReport, rasterize, renderHtml, renderPdfOf } from "../capture/browser";
+import { filtersOf, parseLink, pbiFilters } from "@shared/links";
+import { deckHtml, pageLink, parseSlides, resolveSlide, slideHtml, SLIDE, templateOf, zoneKeys, type Box, type Template, type TextStyle, type Zones } from "@shared/slides";
+import { capturePage, captureReport, cropPicture, rasterize, renderHtml, renderPdfOf } from "../capture/browser";
 import { readStoredFile } from "../files";
 import { staticFile } from "../static";
 import { resolveReport } from "../pbi/resolve";
+import { layoutMedia } from "../presenter/deck";
+import { zonesOf } from "./zones";
 
 type Bytes = { data: Uint8Array; mime: string };
 const pictures = new Map<string, Promise<Bytes | undefined>>();
@@ -23,6 +25,12 @@ export function pictureOf(src: string): Promise<Bytes | undefined> {
     const p = (async () => {
       if (src.startsWith("asset:")) {
         const f = staticFile(`assets/template/${src.slice(6).replace(/[^\w.-]/g, "")}`);
+        if (!f) return undefined;
+        const data = new Uint8Array(await f.arrayBuffer());
+        return { data, mime: mimeOf(data, src) };
+      }
+      if (src.startsWith("layout:")) {
+        const f = layoutMedia(src.slice(7));
         if (!f) return undefined;
         const data = new Uint8Array(await f.arrayBuffer());
         return { data, mime: mimeOf(data, src) };
@@ -46,43 +54,103 @@ export function pictureOf(src: string): Promise<Bytes | undefined> {
 
 const dataUrl = (b: Bytes) => `data:${b.mime};base64,${Buffer.from(b.data).toString("base64")}`;
 
-/** A Power BI view of a slide (a report page or a visual, by its link): a picture taken now, kept 10 minutes. */
-const views = new Map<string, { at: number; png: Promise<Buffer> }>();
-export function powerbiPicture(url: string): Promise<Buffer> {
-  const hit = views.get(url);
-  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.png;
-  const png = (async () => {
-    const l = parseLink(url);
-    const id = l?.report ?? l?.bare;
-    if (!id) throw new Error(`Not a Power BI report link: ${url}`);
-    const r = await resolveReport({ id, groupId: l?.groupId, appId: l?.appId });
-    return (await captureReport({ id: r.id, groupId: r.groupId, appId: r.appId }, { page: l?.page, visual: l?.visual, width: 1600, height: 900 })).png;
-  })();
-  views.set(url, { at: Date.now(), png });
-  png.catch(() => views.delete(url));
-  return png;
+/** The part of a page a view shows, as a key (fractions of the page: x,y,w,h). */
+export const regionKey = (r?: Box) => (r ? [r.x, r.y, r.w, r.h].map((n) => Math.round(n * 10000) / 10000).join(",") : "");
+
+/*
+ * Power BI views of slides. A report page is pictured once (whole, sharp: capturePage) and every slide on that page
+ * — a part of it, a visual, its marks — is cut from that one picture: a deck loads each page once, whatever its
+ * number of slides, and comes back to it at once. Pictures are kept an hour (`since`: taken again if older); a failure
+ * is remembered 20 seconds (the slides asking meanwhile get its reason instead of loading the report again).
+ */
+const TTL = 60 * 60_000;
+type Kept<T> = { at: number; value: Promise<T> };
+const pagePictures = new Map<string, Kept<Buffer>>();
+const cuts = new Map<string, Kept<Buffer>>();
+const failures = new Map<string, { at: number; error: Error }>();
+
+/** Kept for an hour (newer than `since`), else made — at most one making at a time per key. */
+function kept<T>(map: Map<string, Kept<T>>, key: string, since: number, make: () => Promise<T>): Promise<T> {
+  const hit = map.get(key);
+  if (hit && Date.now() - hit.at < TTL && hit.at >= since) return hit.value;
+  const failed = failures.get(key);
+  if (failed && Date.now() - failed.at < 20_000 && failed.at >= since) return Promise.reject(failed.error);
+  const entry: Kept<T> = { at: Date.now(), value: make() };
+  map.set(key, entry);
+  entry.value.catch((e) => {
+    if (map.get(key) === entry) map.delete(key);
+    failures.set(key, { at: Date.now(), error: e instanceof Error ? e : new Error(String(e)) });
+  });
+  return entry.value;
+}
+
+const reportOf = async (url: string) => {
+  const l = parseLink(url);
+  const id = l?.report ?? l?.bare;
+  if (!id) throw new Error(`Not a Power BI report link: ${url}`);
+  const r = await resolveReport({ id, groupId: l?.groupId, appId: l?.appId });
+  return { ref: { id: r.id, groupId: r.groupId, appId: r.appId }, link: l! };
+};
+
+/** A whole report page (its link; a visual's link gives its page), pictured once for all its slides. */
+export function pagePicture(url: string, since = 0): Promise<Buffer> {
+  const page = pageLink(url);
+  return kept(pagePictures, page, since, async () => {
+    const { ref, link } = await reportOf(page);
+    // The page's size from the report's structure (when it reads): the frame is laid out before the page draws.
+    const size = (await zonesOf([page]).catch(() => ({}) as Zones))[page]?.page;
+    try {
+      return (await capturePage(ref, { page: link.page ? decodeURIComponent(link.page) : undefined, size, filters: pbiFilters(filtersOf(page)) })).png;
+    } catch (e) {
+      throw new Error(`Could not picture the Power BI page: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
+}
+
+/**
+ * A Power BI view of a slide: a report page, a part of it (`region`, fractions of the page), or a visual (by its
+ * link) — cut from its page's picture. A visual the report's structure does not place is pictured alone.
+ */
+export async function powerbiPicture(url: string, region?: Box, since = 0): Promise<Buffer> {
+  const l = parseLink(url);
+  if (l?.visual && !region) {
+    const box = (await zonesOf([url]).catch(() => ({}) as Zones))[url]?.box;
+    if (box) region = box;
+    else
+      return kept(cuts, url, since, async () => {
+        const { ref, link } = await reportOf(url);
+        return (await captureReport(ref, { page: link.page, visual: link.visual, filters: pbiFilters(filtersOf(url)), width: 1600, height: 900 })).png;
+      });
+  }
+  const page = await pagePicture(url, since);
+  if (!region || (region.x <= 0 && region.y <= 0 && region.w >= 1 && region.h >= 1)) return page;
+  const key = `${pageLink(url)}|${regionKey(region)}`;
+  // A cut is as old as its page's picture: a page taken again makes its cuts again.
+  return kept(cuts, key, Math.max(since, pagePictures.get(pageLink(url))?.at ?? 0), () => cropPicture(page, region!));
 }
 
 /** Every picture of the slides as data (for the HTML drawn on the server). */
 async function inlined(markdown: string, templates: Template[]) {
   const slides = parseSlides(markdown);
+  const zones = await zonesOf(slides.flatMap(zoneKeys));
   const src = new Map<string, string>();
   const pbi = new Map<string, string>();
   await Promise.all(
     slides.flatMap((c) =>
-      resolveSlide(templateOf(templates, c.template), c).map(async (d) => {
+      resolveSlide(templateOf(templates, c.template), c, zones).map(async (d) => {
         if (d.type === "image" && !src.has(d.src)) {
           const b = await pictureOf(d.src);
           if (b) src.set(d.src, dataUrl(b));
         }
-        if (d.type === "powerbi" && !pbi.has(d.url)) {
-          const png = await powerbiPicture(d.url).catch(() => undefined);
-          if (png) pbi.set(d.url, `data:image/png;base64,${png.toString("base64")}`);
+        const key = d.type === "powerbi" ? `${d.url}|${regionKey(d.region)}` : "";
+        if (d.type === "powerbi" && !pbi.has(key)) {
+          const png = await powerbiPicture(d.url, d.region).catch(() => undefined);
+          if (png) pbi.set(key, `data:image/png;base64,${png.toString("base64")}`);
         }
       }),
     ),
   );
-  return { slides, html: (n: number) => slideHtml(templateOf(templates, slides[n].template), slides[n], { src: (s) => src.get(s) ?? s, powerbi: (u) => pbi.get(u) }) };
+  return { slides, zones, html: (n: number) => slideHtml(templateOf(templates, slides[n].template), slides[n], { src: (s) => src.get(s) ?? s, powerbi: (u, r) => pbi.get(`${u}|${regionKey(r)}`), zones }) };
 }
 
 /** Pictures of slides (1-based; all when none given). */
@@ -123,7 +191,7 @@ function runs(text: string, base: Record<string, unknown>) {
 }
 
 function textOptions(s: TextStyle) {
-  return { fontFace: s.font ?? "Century Gothic", fontSize: s.size ?? 16, color: hex(s.color), bold: s.bold, italic: s.italic, align: s.align ?? "left", valign: s.valign ?? "top", charSpacing: s.spacing, margin: 0, lineSpacingMultiple: s.lineHeight ?? 1.1 };
+  return { fontFace: s.font ?? "Futura Bk BT", fontSize: s.size ?? 16, color: hex(s.color), bold: s.bold, italic: s.italic, underline: s.underline ? { style: "sng" } : undefined, rotate: s.rotate, align: s.align ?? "left", valign: s.valign ?? "top", charSpacing: s.spacing, margin: 0, lineSpacingMultiple: s.lineHeight ?? 1.1 };
 }
 
 export async function deckPptx(markdown: string, templates: Template[], title = "Presentation"): Promise<Buffer> {
@@ -132,26 +200,28 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
   pptx.layout = "WIDE";
   pptx.title = title;
   const slides = parseSlides(markdown);
+  const zones = await zonesOf(slides.flatMap(zoneKeys));
   for (const c of slides) {
     const t = templateOf(templates, c.template);
     const slide = pptx.addSlide();
     if (t.background) slide.background = { color: hex(t.background) };
-    for (const d of resolveSlide(t, c)) {
+    for (const d of resolveSlide(t, c, zones)) {
       const box = { x: d.x, y: d.y, w: Math.max(0.01, d.w), h: Math.max(0.01, d.h) };
       if (d.type === "shape") {
         if (d.shape === "line") slide.addShape("line", { ...box, h: 0, line: { color: hex(d.line?.color ?? d.fill), width: d.line?.width ?? 1 } });
-        else slide.addShape(d.shape === "ellipse" ? "ellipse" : d.shape === "roundRect" ? "roundRect" : "rect", { ...box, fill: d.fill ? { color: hex(d.fill) } : { type: "none" } as never, line: d.line ? { color: hex(d.line.color), width: d.line.width ?? 1 } : { type: "none" } as never, ...(d.shape === "roundRect" && { rectRadius: Math.min(0.5, (d.radius ?? 0.15) / Math.min(box.w, box.h)) }) });
+        else slide.addShape(d.shape === "ellipse" ? "ellipse" : d.shape === "roundRect" ? "roundRect" : "rect", { ...box, fill: d.fill ? { color: hex(d.fill) } : { type: "none" } as never, line: d.line ? { color: hex(d.line.color), width: d.line.width ?? 1, ...(d.line.dash && { dashType: "dash" }) } : { type: "none" } as never, ...(d.shadow && { shadow: { type: "outer", color: "000000", opacity: 0.3, blur: 6, offset: 3, angle: 90 } }), ...(d.shape === "roundRect" && { rectRadius: Math.min(0.5, (d.radius ?? 0.15) / Math.min(box.w, box.h)) }) });
       } else if (d.type === "text") {
         const o = textOptions(d.style);
         if (d.fill) slide.addShape("rect", { ...box, fill: { color: hex(d.fill) }, line: { type: "none" } as never });
         const value = d.style.upper ? d.text.toUpperCase() : d.text;
-        if (!d.rich) slide.addText(runs(value, {}) as never, { ...box, ...o, fit: "shrink" } as never);
+        const link = d.href ? { hyperlink: { url: d.href } } : {};
+        if (!d.rich) slide.addText(runs(value, link) as never, { ...box, ...o, fit: "shrink" } as never);
         else {
           const paragraphs = value.split("\n").filter((l) => l.trim()).flatMap((line, i, all) => {
             const m = line.match(/^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/);
             const level = m ? Math.min(2, Math.floor(m[1].length / 2)) : 0;
-            const parts = runs(m ? m[4] : line.trim(), {});
-            parts[0].options = { ...parts[0].options, ...(m ? { bullet: m[3] ? { type: "number" } : { code: level ? "2013" : "25AA", color: hex("#B39251") }, indentLevel: level } : {}), paraSpaceAfter: 6 };
+            const parts = runs(m ? m[4] : line.trim(), link);
+            parts[0].options = { ...parts[0].options, ...(m ? { bullet: m[3] ? { type: "number" } : { code: level ? "2013" : "25AA", color: hex("#A57C37") }, indentLevel: level } : {}), paraSpaceAfter: 6 };
             if (i < all.length - 1) parts[parts.length - 1].options.breakLine = true;
             return parts;
           });
@@ -159,14 +229,15 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
         }
       } else if (d.type === "image") {
         const b = await pictureOf(d.src);
-        if (!b) continue;
+        if (!b) throw new Error(`Could not load presentation image: ${d.src}`);
         const data = /svg|webp|avif/.test(b.mime) ? await rasterize(b.data, b.mime, 1600) : Buffer.from(b.data);
         const mime = /svg|webp|avif/.test(b.mime) ? "image/png" : b.mime;
-        slide.addImage({ data: `data:${mime};base64,${data.toString("base64")}`, ...box, sizing: { type: d.fit === "contain" ? "contain" : "cover", w: box.w, h: box.h } });
+        slide.addImage({ data: `data:${mime};base64,${data.toString("base64")}`, ...box, sizing: { type: d.fit === "contain" ? "contain" : "cover", w: box.w, h: box.h }, ...(d.round && { rounding: true }) });
       } else {
-        const png = await powerbiPicture(d.url).catch(() => undefined);
-        if (png) slide.addImage({ data: `data:image/png;base64,${png.toString("base64")}`, ...box, sizing: { type: "contain", w: box.w, h: box.h }, hyperlink: { url: d.url } });
-        else slide.addText(`Power BI: ${d.url}`, { ...box, fontSize: 10, color: "71717A", align: "center", valign: "middle" });
+        let png: Buffer;
+        try { png = await powerbiPicture(d.url, d.region); }
+        catch (e) { throw new Error(`Could not capture Power BI for the presentation: ${e instanceof Error ? e.message : String(e)}`); }
+        slide.addImage({ data: `data:image/png;base64,${png.toString("base64")}`, ...box, sizing: { type: "contain", w: box.w, h: box.h }, hyperlink: { url: d.url } });
       }
     }
     if (c.notes) slide.addNotes(c.notes);

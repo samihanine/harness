@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useState } from "react";
 import { Link, Outlet, createRootRoute, useLocation } from "@tanstack/react-router";
-import { HomeIcon, SettingsIcon } from "lucide-react";
+import { HomeIcon, LibraryIcon, SettingsIcon } from "lucide-react";
 import { ScreenIcon } from "@/components/screen-icons";
 import { Toaster } from "@/components/ui/sonner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -63,6 +63,9 @@ function Layout() {
               );
             })}
             <div className="flex-1" />
+            <RailLink to="/library" label="Library" active={path.startsWith("/library")}>
+              <LibraryIcon className="size-5" />
+            </RailLink>
             <RailLink to="/settings" label={signedIn === false ? "Settings — sign in to Microsoft" : "Settings"} active={path.startsWith("/settings")}>
               <span className="relative">
                 <SettingsIcon className="size-[22px] transition-transform duration-500 group-hover:rotate-90" />

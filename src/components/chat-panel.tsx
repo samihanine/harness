@@ -10,59 +10,66 @@ import { Markdown } from "./markdown";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
-import { refreshProject, useProjectList } from "@/lib/projects";
 import { Mascot, outfitOf } from "@/features/mascot";
 import type { useChat } from "@/lib/chat";
 import { errorText, fileUrl } from "@/lib/api";
-import { keepFile, useProjects } from "@/lib/store";
+import { keepFile, useChosenResources } from "@/lib/store";
+import { useRows, type ResourceRow } from "@/lib/db";
 import { useSettings } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 
 type Chat = ReturnType<typeof useChat>;
 type Assistant = Extract<ChatItem, { kind: "assistant" }>;
 
-const LABELS: Record<ScreenId, string> = { trainer: "Trainer", builder: "Builder", scientist: "Data Scientist", presenter: "Presenter", teams: "Teams" };
+const LABELS: Record<ScreenId, string> = { trainer: "Trainer", builder: "Builder", scientist: "Data Scientist", presenter: "Presenter", teams: "Messager" };
 
-/** The projects whose Confluence pages are the context (global choice, several allowed). */
-function ProjectsMenu() {
-  const [chosen, setChosen] = useProjects();
+/** The documents (SharePoint resources of the library) given whole to the assistant: chosen per screen, several allowed. */
+export function ResourcesMenu({ screen, chosen: given, onChange }: { screen: string; chosen?: number[]; onChange?: (ids: number[]) => void }) {
+  const [local, setLocal] = useChosenResources(screen);
+  const chosen = given ?? local;
+  const setChosen = onChange ?? setLocal;
   const [open, setOpen] = useState(false);
-  const { projects } = useProjectList();
-  const [busy, setBusy] = useState(false);
-  const all = projects ?? [];
-  if (!all.length) return null;
-  const ids = (chosen ?? []).filter((id) => all.some((p) => p.id === id));
-  const names = all.filter((p) => ids.includes(p.id)).map((p) => p.name);
+  const [query, setQuery] = useState("");
+  const { rows } = useRows<ResourceRow>("resource", undefined, { limit: 1000 });
+  const all = rows ?? [];
+  const ids = chosen.filter((id) => all.some((r) => r.id === id));
+  const names = all.filter((r) => ids.includes(r.id)).map((r) => r.name);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = all.filter((r) => words.every((w) => `${r.name} ${r.description ?? ""}`.toLowerCase().includes(w)));
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <button className="flex max-w-36 items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" title="Projects: their Confluence pages are the assistant's context">
+        <button className="flex max-w-36 items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" title="Documents given whole to the assistant (it can also find the others in the library)">
           <FolderOpenIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{names.length ? names.join(", ") : "No project"}</span>
+          <span className="truncate">{names.length ? (names.length > 1 ? `${names.length} documents` : names[0]) : "Documents"}</span>
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-64">
-        <div className="px-2 py-1.5 text-[12px] text-muted-foreground">Projects: their Confluence pages (read once and kept) are given to the assistant at the start of a conversation.</div>
-        {all.map((p) => {
-          const on = ids.includes(p.id);
-          const st = p;
+      <DropdownMenuContent align="end" className="max-h-[70vh] w-80 overflow-y-auto">
+        <div className="px-2 py-1.5 text-[12px] text-muted-foreground">Documents of the library (SharePoint) given whole to the assistant at the start of a conversation. It finds the others by itself.</div>
+        <div className="px-2 pb-1.5"><input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.stopPropagation()} placeholder="Search" className="input h-8 w-full text-[13px]" /></div>
+        {shown.map((r) => {
+          const on = ids.includes(r.id);
           return (
-            <DropdownMenuItem key={p.id} onSelect={(e) => (e.preventDefault(), setChosen(on ? ids.filter((x) => x !== p.id) : [...ids, p.id]))}>
-              <span className={cn("flex size-4 items-center justify-center rounded border", on && "border-foreground bg-foreground text-background")}>{on && <CheckIcon className="size-3" />}</span>
-              <span className="flex-1 truncate">{p.name}</span>
-              {st.error ? <span className="text-[11px] text-destructive">!</span> : st.pages !== undefined && <span className="text-[11px] text-muted-foreground">{st.pages} p.</span>}
-              {st?.url && (
-                <a href={st.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Open the folder in Confluence" className="text-muted-foreground hover:text-foreground">
-                  <ExternalLinkIcon className="size-3.5" />
-                </a>
-              )}
+            <DropdownMenuItem key={r.id} onSelect={(e) => (e.preventDefault(), setChosen(on ? ids.filter((x) => x !== r.id) : [...ids, r.id]))}>
+              <span className={cn("flex size-4 shrink-0 items-center justify-center rounded border", on && "border-foreground bg-foreground text-background")}>{on && <CheckIcon className="size-3" />}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{r.name}</span>
+                {r.description && <span className="block truncate text-[11px] text-muted-foreground">{r.description}</span>}
+              </span>
+              {r.error && <span className="text-[11px] text-destructive" title={r.error}>!</span>}
+              <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Open in SharePoint" className="text-muted-foreground hover:text-foreground">
+                <ExternalLinkIcon className="size-3.5" />
+              </a>
             </DropdownMenuItem>
           );
         })}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={busy || !ids.length} onSelect={(e) => (e.preventDefault(), setBusy(true), Promise.all(ids.map(refreshProject)).then(() => toast.success("Pages read again: the next conversations get them."), (x) => toast.error(errorText(x))).finally(() => setBusy(false)))}>
-          {busy ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />} Refresh the chosen projects' pages
-        </DropdownMenuItem>
+        {!all.length && <div className="px-2 py-1.5 text-[13px] text-muted-foreground">No document yet: add SharePoint links in the Library.</div>}
+        {ids.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setChosen([])}><XIcon /> Choose none</DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -85,11 +92,11 @@ function Feedback({ chat }: { chat: Chat }) {
         <DropdownMenuContent align="end" className="w-60">
           <div className="px-2 py-1.5 text-[12px] text-muted-foreground">How was this conversation?</div>
           <div className="flex gap-1 px-2 pb-1.5">
-            <Button variant={c.rating === "up" ? "dark" : "outline"} size="sm" className="flex-1" onClick={() => void chat.rate({ rating: c.rating === "up" ? undefined : "up" })}><ThumbsUpIcon /> Good</Button>
-            <Button variant={c.rating === "down" ? "dark" : "outline"} size="sm" className="flex-1" onClick={() => void chat.rate({ rating: c.rating === "down" ? undefined : "down" })}><ThumbsDownIcon /> Bad</Button>
+            <Button variant={c.rating === "up" ? "dark" : "outline"} size="sm" className="flex-1" onClick={() => void chat.rate({ rating: c.rating === "up" ? null : "up" })}><ThumbsUpIcon /> Good</Button>
+            <Button variant={c.rating === "down" ? "dark" : "outline"} size="sm" className="flex-1" onClick={() => void chat.rate({ rating: c.rating === "down" ? null : "down" })}><ThumbsDownIcon /> Bad</Button>
           </div>
           <DropdownMenuItem onSelect={() => (setText(c.comment ?? ""), setCommenting(true))}><MessageSquareTextIcon /> {c.comment ? "Edit the comment" : "Add a comment"}</DropdownMenuItem>
-          <DropdownMenuItem onSelect={chat.exportJson}><DownloadIcon /> Download (JSON)</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void chat.exportJson()}><DownloadIcon /> Download (JSON)</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <Dialog open={commenting} onOpenChange={setCommenting}>
@@ -98,7 +105,7 @@ function Feedback({ chat }: { chat: Chat }) {
             <DialogTitle>Comment on this conversation</DialogTitle>
           </DialogHeader>
           <textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={5} placeholder="What went well, what went wrong…" className="input h-auto py-2" />
-          <Button variant="dark" onClick={() => void chat.rate({ comment: text.trim() || undefined }).then(() => setCommenting(false))}>Save</Button>
+          <Button variant="dark" onClick={() => void chat.rate({ comment: text.trim() || null }).then(() => setCommenting(false))}>Save</Button>
         </DialogContent>
       </Dialog>
     </>
@@ -119,12 +126,11 @@ export function ChatPanel({ chat, screen, placeholder, disabled, accept = "image
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
-        <div className="flex size-9 items-center justify-center overflow-hidden rounded-xl bg-muted">{mascot ? <Mascot outfit={outfitOf(screen)} state={chat.running ? "thinking" : "idle"} size={34} /> : <span className="text-[13px] font-semibold">AI</span>}</div>
         <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-semibold">{LABELS[screen]}</div>
+          <div className="truncate text-[14px] font-semibold">{LABELS[screen]}</div>
           <div className="truncate text-[12px] text-muted-foreground">{chat.conversation?.title ?? "New conversation"}</div>
         </div>
-        <ProjectsMenu />
+        <ResourcesMenu screen={screen} />
         <Feedback chat={chat} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -135,14 +141,14 @@ export function ChatPanel({ chat, screen, placeholder, disabled, accept = "image
           <DropdownMenuContent align="end" className="max-h-[70vh] w-80 overflow-y-auto">
             {chat.conversations.length === 0 && <div className="px-2 py-1.5 text-[13px] text-muted-foreground">No conversation yet.</div>}
             {chat.conversations.slice(0, 60).map((c) => (
-              <DropdownMenuItem key={c.id} onSelect={() => chat.select(c.id, c.item)} className={cn("group", c.id === chat.conversation?.id && "bg-accent")}>
+              <DropdownMenuItem key={c.id} onSelect={() => chat.select(c.id, c.item_id ?? undefined)} className={cn("group", c.id === chat.conversation?.id && "bg-accent")}>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 truncate">
                     {chat.isRunning(c.id) && <Loader2Icon className="size-3 shrink-0 animate-spin" />}
                     <span className="truncate">{c.title}</span>
                   </div>
                   <div className="truncate text-[11.5px] text-muted-foreground">
-                    {itemLabel?.(c.item) ?? "—"} · {new Date(c.updatedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+                    {(c.item_id && itemLabel?.(c.item_id)) ?? "—"} · {new Date(c.updated_at.replace(" ", "T") + (c.updated_at.includes("Z") ? "" : "Z")).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
                     {c.rating === "up" ? " · 👍" : c.rating === "down" ? " · 👎" : ""}
                   </div>
                 </div>

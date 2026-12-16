@@ -1,79 +1,141 @@
 /**
- * Presenter: the look apart from the content. Content: the slides' markdown (template, title, text, pictures,
- * Power BI links, items), drawn at once. Visual: the visual templates of this browser (the company's to start
- * with), favorites first, changed by the assistant or by hand, exported and imported. Present: full screen with
- * the Power BI views live. Reports / Models: what the assistant may use. Downloads: PowerPoint (editable), PDF.
- * An existing PowerPoint or a picture is attached in the chat: the assistant recreates its look and content.
+ * Presenter: the look apart from the content, both rows of the database. A presentation is its slides (a layout, a
+ * markdown body, `key: value` fields) and their Power BI views (a report's page or visual, its own filters, in a slot
+ * of the layout or at a place of the slide); layouts are shared (the company's, everyone's public ones). The same
+ * engine draws the slides here, in the AI's pictures, the PDF and the PowerPoint (editable). Present: full screen with
+ * the Power BI views live. An existing PowerPoint or a picture is attached in the chat: the assistant redoes it.
  */
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { BarChart3Icon, CopyIcon, DatabaseIcon, DownloadIcon, FileTextIcon, LayoutTemplateIcon, Loader2Icon, PlayIcon, PlusIcon, PresentationIcon, RotateCcwIcon, StarIcon, Trash2Icon, UploadIcon, ArrowDownIcon, ArrowUpIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, CopyIcon, DownloadIcon, EyeOffIcon, FileTextIcon, LayoutTemplateIcon, Loader2Icon, PlayIcon, PlusIcon, PresentationIcon, RotateCwIcon, StarIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
-import { joinBlocks, parseSlides, slideBlocks, slideContent, templateOf, templateSlots, type Template } from "@shared/slides";
-import { DEFAULT_TEMPLATES, exampleFor } from "@shared/slide-templates";
+import { exampleFor, parseSlides, slideContent, templateOf, templateSlots, type SlideContent } from "@shared/slides";
 import { Workspace } from "@/components/workspace";
 import { ChatPanel } from "@/components/chat-panel";
-import { CatalogChecklist } from "@/components/pickers";
-import { DocPicker } from "@/components/doc-picker";
-import { Empty, Pills } from "@/components/common";
+import { RowPicker, useElement } from "@/components/pickers";
+import { DataGrid } from "@/components/data-grid";
+import { Empty, ErrorBox } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Present } from "@/features/presenter/present";
-import { SlideView, useTemplates } from "@/features/presenter/slides";
+import { refreshPowerbi, SlideView, useTemplates, type Layout } from "@/features/presenter/slides";
 import { useChat } from "@/lib/chat";
-import { screenSearch, useItemParam } from "@/lib/params";
-import { api, download, errorText } from "@/lib/api";
-import { withStructure } from "@/lib/items";
-import { datasetOf, openReport, useLibrary } from "@/lib/library";
-import { remove, save, useItems, type Stored } from "@/lib/store";
+import { screenSearch } from "@/lib/params";
+import { errorText, get } from "@/lib/api";
+import { db, useRows } from "@/lib/db";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/presenter")({ component: Presenter, validateSearch: screenSearch });
 
-type Deck = Stored["deck"];
-type TabId = "content" | "visual" | "present" | "reports" | "models";
+type TabId = "content" | "visual" | "present";
+type PresentationRow = { id: number; title: string; description: string | null };
+type SlideRow = { id: number; presentation_id: number; position: number; layout_id: number | null; markdown: string; fields: string | null; hidden: number };
+type Deck = { title: string; markdown: string; templates: Layout[]; slides: number[] };
 
-const START = (title: string) => `template: cover\ndate: ${new Date().toLocaleDateString(undefined, { month: "long", year: "numeric" })}\n---\n# ${title}\n## What this presentation is about`;
+/** A layout's example as a slide row: its `key: value` header lines (but the template's) and its body. */
+function exampleRow(t: Layout) {
+  const text = exampleFor(t);
+  const at = text.search(/^---\s*$/m);
+  const head = at >= 0 ? text.slice(0, at) : "";
+  const body = at >= 0 ? text.slice(at).replace(/^---\s*\n?/, "") : text;
+  const fields = head.split("\n").filter((l) => /^[A-Za-z][\w-]*\s*:/.test(l) && !/^template\s*:/.test(l)).join("\n");
+  return { markdown: body.trim(), fields: fields || null };
+}
 
-/** The Content tab: the slides on the left, the chosen one drawn large, its markdown under it (or the whole deck's). */
-function Content({ deck, templates, onChange }: { deck: Deck; templates: Template[]; onChange: (markdown: string) => void }) {
-  const [mode, setMode] = useState<"slide" | "deck">("slide");
+const tell = (p: Promise<unknown>) => void p.catch((e) => toast.error(errorText(e)));
+
+/** A presentation as the engine draws it (from its rows), read again when they change. */
+function useDeck(id: number | undefined, slides: SlideRow[] | undefined) {
+  const [deck, setDeck] = useState<Deck>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!id) return setDeck(undefined);
+    get<Deck>(`/presentations/${id}/deck`).then((d) => (setDeck(d), setError(undefined)), (e) => setError(errorText(e)));
+  }, [id, slides]);
+  const contents = useMemo(() => (deck ? parseSlides(deck.markdown) : []), [deck?.markdown]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { deck, contents, error };
+}
+
+/** A text of a slide row, kept as typed and written once the typing stops. */
+function SlideText({ slide, column, rows, placeholder }: { slide: SlideRow; column: "markdown" | "fields"; rows: number; placeholder?: string }) {
+  const [text, setText] = useState(slide[column] ?? "");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const typing = useRef(false);
+  useEffect(() => void (!typing.current && setText(slide[column] ?? "")), [slide[column]]); // eslint-disable-line react-hooks/exhaustive-deps
+  const change = (v: string) => {
+    setText(v);
+    typing.current = true;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => tell(db.update("slide", slide.id, { [column]: v }).finally(() => (typing.current = false))), 700);
+  };
+  return <textarea value={text} onChange={(e) => change(e.target.value)} rows={rows} placeholder={placeholder} spellCheck={false} className="rounded-2xl border bg-muted/30 p-4 font-mono text-[12.5px] leading-relaxed outline-none focus:border-foreground/30" />;
+}
+
+/** The Content tab: the slides on the left, the chosen one drawn large, its layout, text, fields and Power BI views. */
+function Content({ presentation, slides, deck, contents, templates }: { presentation: PresentationRow; slides: SlideRow[]; deck?: Deck; contents: SlideContent[]; templates: Layout[] }) {
   const [index, setIndex] = useState(0);
-  const blocks = useMemo(() => slideBlocks(deck.markdown), [deck.markdown]);
-  const slides = useMemo(() => blocks.map(slideContent), [blocks]);
-  const i = Math.min(index, Math.max(0, blocks.length - 1));
-  const set = (list: string[], next = i) => (onChange(joinBlocks(list)), setIndex(Math.max(0, Math.min(list.length - 1, next))));
-  const c = slides[i];
+  const i = Math.min(index, Math.max(0, slides.length - 1));
+  const s = slides[i];
+  const at = deck && s ? deck.slides.indexOf(s.id) : -1;
+  const c = at >= 0 ? contents[at] : undefined;
+  const all = deck?.templates.length ? deck.templates : templates;
+  const contentLayout = (templates.find((t) => t.key === "content") ?? templates[0])?.rowId;
+  const add = (after = slides.length - 1, from?: SlideRow) =>
+    tell((async () => {
+      // The slides after it move down one place.
+      for (const x of slides.slice(after + 1).reverse()) await db.update("slide", x.id, { position: x.position + 1 });
+      await db.insert("slide", { presentation_id: presentation.id, position: (slides[after]?.position ?? 0) + 1, layout_id: from?.layout_id ?? contentLayout ?? null, markdown: from?.markdown ?? "# New slide\n\n- A first point", fields: from?.fields ?? null });
+      setIndex(after + 1);
+    })());
+  const swap = (a: number, b: number) =>
+    tell((async () => {
+      const pa = slides[a].position;
+      const pb = slides[b].position === pa ? pa + (b > a ? 1 : -1) : slides[b].position;
+      await db.update("slide", slides[a].id, { position: pb });
+      await db.update("slide", slides[b].id, { position: pa });
+      setIndex(b);
+    })());
   return (
     <div className="flex h-full flex-col gap-3 p-5">
       <div className="flex flex-wrap items-center gap-2">
-        <Pills value={mode} onChange={setMode} options={[{ id: "slide", label: "Slide by slide" }, { id: "deck", label: "Whole content (markdown)" }]} />
-        <div className="flex-1" />
-        <Button variant="outline" size="sm" onClick={() => set([...blocks, "template: content\n---\n# New slide\n\n- A first point"], blocks.length)}><PlusIcon /> Slide</Button>
+        <div className="flex-1 text-[12.5px] text-muted-foreground">{slides.length} slide{slides.length === 1 ? "" : "s"} · changes are saved as you type; the assistant works on the same rows.</div>
+        <Button variant="outline" size="sm" onClick={() => add(i)}><PlusIcon /> Slide</Button>
       </div>
-      {mode === "deck" ? (
-        <textarea value={deck.markdown} onChange={(e) => onChange(e.target.value)} spellCheck={false} className="min-h-0 flex-1 rounded-2xl border bg-muted/30 p-4 font-mono text-[12.5px] leading-relaxed outline-none focus:border-foreground/30" />
-      ) : !c ? (
+      {!s ? (
         <Empty icon={<PresentationIcon />} title="No slide yet">Ask the assistant, or add a slide.</Empty>
       ) : (
         <div className="flex min-h-0 flex-1 gap-4">
           <div className="flex w-48 shrink-0 flex-col gap-2 overflow-y-auto pr-1">
-            {slides.map((s, n) => (
-              <button key={n} onClick={() => setIndex(n)} className={cn("rounded-xl border-2 p-1 text-left", n === i ? "border-primary" : "border-transparent hover:border-border")}>
-                <SlideView template={templateOf(templates, s.template)} content={s} className="rounded-lg border" />
-                <div className="mt-1 truncate px-1 text-[11.5px] text-muted-foreground">{n + 1} · {s.title ?? s.template}</div>
-              </button>
-            ))}
+            {slides.map((x, n) => {
+              const k = deck ? deck.slides.indexOf(x.id) : -1;
+              const cx = k >= 0 ? contents[k] : undefined;
+              return (
+                <button key={x.id} onClick={() => setIndex(n)} className={cn("rounded-xl border-2 p-1 text-left", n === i ? "border-primary" : "border-transparent hover:border-border", x.hidden && "opacity-50")}>
+                  {cx ? <SlideView template={templateOf(all, cx.template)} content={cx} className="rounded-lg border" /> : <div className="aspect-video rounded-lg border bg-muted/40" />}
+                  <div className="mt-1 flex items-center gap-1 truncate px-1 text-[11.5px] text-muted-foreground">{x.hidden ? <EyeOffIcon className="size-3" /> : null}{n + 1} · {cx?.title ?? `slide ${x.id}`}</div>
+                </button>
+              );
+            })}
           </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto">
-            <SlideView template={templateOf(templates, c.template)} content={c} className="rounded-2xl border shadow-sm" />
-            <div className="flex items-center gap-1">
-              <span className="flex-1 text-[12.5px] text-muted-foreground">Slide {i + 1} · template <b>{templateOf(templates, c.template)?.name}</b> · slots: {templateSlots(templateOf(templates, c.template)).join(", ")}</span>
-              <Button variant="ghost" size="icon-sm" title="Move up" disabled={i === 0} onClick={() => { const l = [...blocks]; [l[i - 1], l[i]] = [l[i], l[i - 1]]; set(l, i - 1); }}><ArrowUpIcon /></Button>
-              <Button variant="ghost" size="icon-sm" title="Move down" disabled={i >= blocks.length - 1} onClick={() => { const l = [...blocks]; [l[i + 1], l[i]] = [l[i], l[i + 1]]; set(l, i + 1); }}><ArrowDownIcon /></Button>
-              <Button variant="ghost" size="icon-sm" title="Duplicate" onClick={() => set([...blocks.slice(0, i + 1), blocks[i], ...blocks.slice(i + 1)], i + 1)}><CopyIcon /></Button>
-              <Button variant="ghost" size="icon-sm" title="Delete" disabled={blocks.length < 2} onClick={() => set(blocks.filter((_, n) => n !== i))}><Trash2Icon /></Button>
+          <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
+            {c ? <SlideView template={templateOf(all, c.template)} content={c} className="rounded-2xl border shadow-sm" /> : <div className="flex aspect-video items-center justify-center rounded-2xl border text-muted-foreground"><Loader2Icon className="size-4 animate-spin" /></div>}
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[12.5px] text-muted-foreground">Slide {s.id} · layout</span>
+              <select value={s.layout_id ?? ""} onChange={(e) => tell(db.update("slide", s.id, { layout_id: e.target.value ? Number(e.target.value) : null }))} className="input h-8 w-56 py-0 text-[12.5px]">
+                {templates.map((t) => <option key={t.rowId} value={t.rowId}>{t.favorite ? "★ " : ""}{t.name}</option>)}
+              </select>
+              <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">{c ? `slots: ${templateSlots(templateOf(all, c.template)).join(", ")}` : ""}</span>
+              <Button variant="ghost" size="icon-sm" title={s.hidden ? "Show it" : "Hide it (not presented nor downloaded)"} onClick={() => tell(db.update("slide", s.id, { hidden: s.hidden ? 0 : 1 }))}><EyeOffIcon className={cn(s.hidden && "text-primary")} /></Button>
+              <Button variant="ghost" size="icon-sm" title="Move up" disabled={i === 0} onClick={() => swap(i, i - 1)}><ArrowUpIcon /></Button>
+              <Button variant="ghost" size="icon-sm" title="Move down" disabled={i >= slides.length - 1} onClick={() => swap(i, i + 1)}><ArrowDownIcon /></Button>
+              <Button variant="ghost" size="icon-sm" title="Duplicate" onClick={() => add(i, s)}><CopyIcon /></Button>
+              <Button variant="ghost" size="icon-sm" title="Delete" onClick={() => confirm("Delete this slide?") && tell(db.remove("slide", s.id))}><Trash2Icon /></Button>
             </div>
-            <textarea value={blocks[i]} onChange={(e) => set(blocks.map((b, n) => (n === i ? e.target.value : b)))} spellCheck={false} className="min-h-44 flex-1 rounded-2xl border bg-muted/30 p-4 font-mono text-[12.5px] leading-relaxed outline-none focus:border-foreground/30" />
+            <SlideText key={`m${s.id}`} slide={s} column="markdown" rows={8} />
+            <SlideText key={`f${s.id}`} slide={s} column="fields" rows={2} placeholder="The layout's fields, one per line (date: March 2026, label: Confidential…)" />
+            <div className="text-[13px] font-medium">Power BI views <span className="font-normal text-muted-foreground">— a report's page or visual (page_name, visual_name), in a slot of the layout (slot) or at a place in inches (x, y, w, h on 13.333 × 7.5)</span></div>
+            <DataGrid table="slide_visual" where={{ slide_id: s.id, presentation_id: presentation.id }} columns={["id", "report_id", "page_name", "visual_name", "slot", "x", "y", "w", "h", "position"]} className="max-h-72" empty="No Power BI view on this slide." />
+            <div className="text-[13px] font-medium">Their filters</div>
+            <DataGrid table="slide_visual_filter" where={{ presentation_id: presentation.id }} className="max-h-60" empty="No filter: each view shows its report as it is." />
           </div>
         </div>
       )}
@@ -81,55 +143,25 @@ function Content({ deck, templates, onChange }: { deck: Deck; templates: Templat
   );
 }
 
-/** The Visual tab: the templates (favorites first), drawn with example content; favorite, edit, duplicate, export / import. */
-function Visual({ templates, onUse }: { templates: Template[]; onUse: (t: Template) => void }) {
-  const [open, setOpen] = useState<string>();
-  const [text, setText] = useState("");
-  const input = useRef<HTMLInputElement>(null);
-  const exportAll = () => download(new Blob([JSON.stringify(templates, null, 2)], { type: "application/json" }), "templates.json");
-  const importFile = async (f: File) => {
-    try {
-      const list = JSON.parse(await f.text()) as Template[];
-      for (const t of Array.isArray(list) ? list : [list]) if (t?.id && Array.isArray(t.elements)) await save("template", t);
-      toast.success("Templates imported");
-    } catch (e) {
-      toast.error(`Not a templates file: ${errorText(e)}`);
-    }
-  };
+/** The Layouts tab: every layout drawn with example content, favorites first; one is used for a new slide. */
+function Visual({ templates, onUse }: { templates: Layout[]; onUse: (t: Layout) => void }) {
   return (
     <div className="flex flex-col gap-4 p-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex-1 text-[12.5px] text-muted-foreground">The look of the slides: ask the assistant for a new template or a change (also from an attached PowerPoint or picture), or edit one here. ★ favorites are the assistant's first choice.</div>
-        <input ref={input} type="file" hidden accept=".json" onChange={(e) => e.target.files?.[0] && void importFile(e.target.files[0])} />
-        <Button variant="outline" size="sm" onClick={() => input.current?.click()}><UploadIcon /> Import</Button>
-        <Button variant="outline" size="sm" onClick={exportAll}><DownloadIcon /> Export</Button>
-        <Button variant="ghost" size="sm" title="Put the company's templates back (yours are kept)" onClick={() => void Promise.all(DEFAULT_TEMPLATES.map((t) => save("template", { ...t, favorite: templates.find((x) => x.id === t.id)?.favorite }))).then(() => toast.success("Company templates restored"))}><RotateCcwIcon /> Company templates</Button>
-      </div>
+      <div className="text-[12.5px] text-muted-foreground">The look of the slides, shared by every presentation: ask the assistant for a new layout or a change (also from an attached PowerPoint or picture), or change its rows in the Library (layout, layout_element). ★ favorites are the assistant's first choice.</div>
       <div className="grid gap-5 lg:grid-cols-2 2xl:grid-cols-3">
         {templates.map((t) => (
           <div key={t.id} className="flex flex-col overflow-hidden rounded-2xl border bg-card">
-            <SlideView template={t} content={slideContent(exampleFor(t))} className="border-b" />
+            <SlideView template={t} content={parseSlides(exampleFor(t))[0] ?? slideContent("")} className="border-b" />
             <div className="flex flex-1 flex-col gap-2 p-4">
               <div className="flex items-center gap-2">
-                <button title={t.favorite ? "Remove from favorites" : "Favorite: the assistant's first choice"} onClick={() => void save("template", { ...t, favorite: !t.favorite })}>
+                <button title={t.favorite ? "Remove from favorites" : "Favorite: the assistant's first choice"} onClick={() => tell(db.update("layout", t.rowId, { favorite: t.favorite ? 0 : 1 }))}>
                   <StarIcon className={cn("size-4", t.favorite ? "fill-primary text-primary" : "text-muted-foreground")} />
                 </button>
                 <span className="flex-1 text-[14px] font-semibold">{t.name}</span>
-                <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px]">{t.id}</span>
+                <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px]">layout {t.rowId}</span>
               </div>
               <div className="text-[12.5px] text-muted-foreground">{t.description}</div>
-              {open === t.id && <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} className="h-72 rounded-xl border bg-muted/40 p-3 font-mono text-[11px] outline-none" />}
               <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
-                {open === t.id ? (
-                  <>
-                    <Button variant="dark" size="sm" onClick={() => { try { const next = JSON.parse(text) as Template; void save("template", { ...next, id: t.id }); setOpen(undefined); } catch (e) { toast.error(errorText(e)); } }}>Save</Button>
-                    <Button variant="ghost" size="sm" onClick={() => setOpen(undefined)}>Cancel</Button>
-                  </>
-                ) : (
-                  <Button variant="ghost" size="sm" onClick={() => (setText(JSON.stringify(t, null, 2)), setOpen(t.id))}>Edit</Button>
-                )}
-                <Button variant="ghost" size="sm" onClick={() => void save("template", { ...t, id: `${t.id}-copy-${Math.random().toString(36).slice(2, 5)}`, name: `${t.name} (copy)`, builtin: false, favorite: false })}><CopyIcon /> Duplicate</Button>
-                <Button variant="ghost" size="sm" onClick={() => confirm(`Remove the template "${t.name}"?`) && void remove("template", t.id)}><Trash2Icon /></Button>
                 <div className="flex-1" />
                 <Button variant="outline" size="sm" onClick={() => onUse(t)}><PlusIcon /> Add a slide</Button>
               </div>
@@ -142,101 +174,62 @@ function Visual({ templates, onUse }: { templates: Template[]; onUse: (t: Templa
 }
 
 function Presenter() {
-  const decks = (useItems("deck") ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const templates = useTemplates();
-  const [id, setId] = useItemParam("presenter:current");
-  const deck = decks.find((d) => d.id === id) ?? decks[0];
+  const { rows: presentations, current, select } = useElement<PresentationRow>("presenter", "presentation");
   const [tab, setTab] = useState<TabId>("content");
-  const [busy, setBusy] = useState<string>();
-  const deckRef = useRef(deck);
-  deckRef.current = deck;
-  const templatesRef = useRef(templates);
-  templatesRef.current = templates;
-  const { entries: reports } = useLibrary("report");
-  const { entries: models } = useLibrary("dataset");
-  const slides = useMemo(() => (deck ? parseSlides(deck.markdown) : []), [deck?.markdown]); // eslint-disable-line react-hooks/exhaustive-deps
+  const templates = useTemplates();
+  const { rows: slideRows } = useRows<SlideRow>(current ? "slide" : undefined, { presentation_id: current?.id }, { limit: 1000 });
+  const slides = useMemo(() => [...(slideRows ?? [])].sort((a, b) => a.position - b.position || a.id - b.id), [slideRows]);
+  const { deck, contents, error } = useDeck(current?.id, slideRows);
+  const shown = useMemo(() => (deck ? contents.filter((_, n) => !slides.find((s) => s.id === deck.slides[n])?.hidden) : []), [deck, contents, slides]);
 
-  const update = (d: Deck) => {
-    const next = { ...d, updatedAt: new Date().toISOString() };
-    deckRef.current = next;
-    return save("deck", next);
-  };
-  const create = async () => {
-    const title = "New presentation";
-    const d: Deck = { id: crypto.randomUUID(), title, markdown: START(title), updatedAt: new Date().toISOString() };
-    await save("deck", d);
-    setId(d.id);
-    setTab("content");
-  };
+  const create = () =>
+    tell(db.insert("presentation", { title: "New presentation" }).then((r) => {
+      if (r.id) (select(r.id), setTab("content"));
+    }));
   const chat = useChat({
     screen: "presenter",
-    item: deck?.id ?? "none",
-    scope: async () => {
-      const d = deckRef.current!;
-      const refs = await Promise.all((reports ?? []).filter((e) => e.id && d.reportIds?.includes(e.id)).map(async (e) => (await withStructure(await openReport(e).catch(() => undefined))) ?? { id: e.id!, name: e.name }));
-      return { doc: { title: d.title, markdown: d.markdown }, templates: templatesRef.current, references: refs, datasets: (models ?? []).filter((e) => e.id && d.datasetIds?.includes(e.id)).map(datasetOf) };
-    },
+    item: current ? { kind: "presentation", id: current.id } : undefined,
     onEffect: (name, data) => {
-      if (name === "deck" && deckRef.current) void update({ ...deckRef.current, markdown: data as string });
-      if (name === "templates") {
-        const next = data as Template[];
-        for (const t of next) void save("template", t);
-        for (const t of templatesRef.current) if (!next.some((x) => x.id === t.id)) void remove("template", t.id);
-      }
+      const it = data as { kind?: string; id?: number };
+      if (name === "item" && it?.kind === "presentation" && it.id) select(it.id);
     },
   });
-  const exportAs = async (kind: "pptx" | "pdf") => {
-    if (!deck) return;
-    setBusy(kind);
-    try {
-      const blob = await api<Blob>(`/slides/${kind}`, { json: { markdown: deck.markdown, templates, title: deck.title } });
-      download(blob, `${deck.title}.${kind}`);
-    } catch (e) {
-      toast.error(errorText(e));
-    } finally {
-      setBusy(undefined);
-    }
-  };
   return (
     <Workspace
       screen="presenter"
       title="Presenter"
-      item={<DocPicker items={decks} current={deck} name={(d) => d.title} onSelect={setId} onCreate={create} onDelete={(x) => void remove("deck", x)} onRename={(d, title) => void update({ ...d, title })} createLabel="New presentation" empty="No presentation" />}
+      item={<RowPicker rows={presentations} current={current} onSelect={select} onCreate={create} createLabel="New presentation" onRename={(p, title) => tell(db.update("presentation", p.id, { title }))} onDelete={(p) => tell(db.remove("presentation", p.id))} empty="No presentation" library="presentation" />}
       actions={
-        deck && (
+        current && (
           <>
-            <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void exportAs("pdf")}>{busy === "pdf" ? <Loader2Icon className="animate-spin" /> : <FileTextIcon />} PDF</Button>
-            <Button variant="dark" size="sm" disabled={!!busy} onClick={() => void exportAs("pptx")}>{busy === "pptx" ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />} PowerPoint</Button>
+            {contents.some((c) => c.powerbi.length || c.views?.length) && <Button variant="ghost" size="sm" title="Take the Power BI pictures and places again (new data, a changed report); otherwise each page is loaded once for the session" onClick={refreshPowerbi}><RotateCwIcon /> Refresh Power BI</Button>}
+            <Button variant="outline" size="sm" asChild><a href={`/api/presentations/${current.id}/pdf`} download><FileTextIcon /> PDF</a></Button>
+            <Button variant="dark" size="sm" asChild><a href={`/api/presentations/${current.id}/pptx`} download><DownloadIcon /> PowerPoint</a></Button>
           </>
         )
       }
       tabs={[
         { id: "content", label: "Content", icon: <PresentationIcon />, count: slides.length || undefined },
-        { id: "visual", label: "Visual", icon: <LayoutTemplateIcon />, count: templates.length || undefined },
+        { id: "visual", label: "Layouts", icon: <LayoutTemplateIcon />, count: templates.length || undefined },
         { id: "present", label: "Present", icon: <PlayIcon /> },
-        { id: "reports", label: "Reports", icon: <BarChart3Icon />, count: deck?.reportIds?.length || undefined },
-        { id: "models", label: "Models", icon: <DatabaseIcon />, count: deck?.datasetIds?.length || undefined },
       ]}
       tab={tab}
       onTab={setTab}
       scroll={tab !== "content"}
-      chat={<ChatPanel chat={chat} screen="presenter" itemLabel={(x) => decks.find((d) => d.id === x)?.title} accept="image/*,.pptx" disabled={deck ? undefined : "Create a presentation first"} placeholder="Describe the slides, or attach a PowerPoint or a picture to redo…" suggestions={["A 6-slide review of the pipeline with key figures and Power BI visuals", "Redo this PowerPoint with our templates (attach it)", "Make a new template: a big figure on the left, three points on the right"]} />}
+      chat={<ChatPanel chat={chat} screen="presenter" itemLabel={(x) => presentations.find((d) => String(d.id) === x)?.title} accept="image/*,.pptx" placeholder={current ? "Describe the slides, or attach a PowerPoint or a picture to redo…" : "Describe the presentation to make…"} suggestions={["A 6-slide review of the pipeline with key figures and Power BI visuals", "Redo this PowerPoint with our layouts (attach it)", "Make a new layout: a big figure on the left, three points on the right"]} />}
     >
-      {!deck ? (
+      {error && <div className="p-5 pb-0"><ErrorBox>{error}</ErrorBox></div>}
+      {!current ? (
         <Empty icon={<PresentationIcon />} title="No presentation yet">
-          Start empty, then ask the assistant — or attach an existing PowerPoint or a picture of a slide in the chat to redo it.
+          Ask the assistant (it creates one), start empty — or attach an existing PowerPoint or a picture of a slide in the chat to redo it.
           <div><Button variant="dark" size="sm" className="mt-3" onClick={create}><PlusIcon /> New presentation</Button></div>
         </Empty>
       ) : tab === "content" ? (
-        <Content deck={deck} templates={templates} onChange={(markdown) => void update({ ...deck, markdown })} />
+        <Content presentation={current} slides={slides} deck={deck} contents={contents} templates={templates} />
       ) : tab === "visual" ? (
-        <Visual templates={templates} onUse={(t) => (void update({ ...deck, markdown: joinBlocks([...slideBlocks(deck.markdown), exampleFor(t)]) }), setTab("content"), toast.success(`Slide "${t.name}" added at the end`))} />
-      ) : tab === "present" ? (
-        <Present slides={slides} templates={templates} />
-      ) : tab === "reports" ? (
-        <CatalogChecklist kind="report" ids={deck.reportIds ?? []} setIds={(reportIds) => void update({ ...deck, reportIds })} title="Reports" hint="The assistant takes its Power BI views (pages and visuals) from these reports." />
+        <Visual templates={templates} onUse={(t) => tell(db.insert("slide", { presentation_id: current.id, position: (slides.at(-1)?.position ?? 0) + 1, layout_id: t.rowId, ...exampleRow(t) }).then(() => (setTab("content"), toast.success(`Slide "${t.name}" added at the end`))))} />
       ) : (
-        <CatalogChecklist kind="dataset" ids={deck.datasetIds ?? []} setIds={(datasetIds) => void update({ ...deck, datasetIds })} title="Semantic models" hint="The assistant takes its figures from these models (DAX)." />
+        <Present slides={shown} templates={deck?.templates ?? templates} />
       )}
     </Workspace>
   );

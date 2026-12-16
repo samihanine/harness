@@ -1,5 +1,6 @@
 /** The Microsoft REST APIs (Power BI, Fabric, Graph), called by the server with the signed-in user's tokens. */
 import { accessToken, type Service } from "./auth";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const BASES: Record<Service, string> = {
   powerbi: "https://api.powerbi.com/v1.0/myorg",
@@ -19,18 +20,26 @@ function errorOf(service: Service, status: number, text: string, body: any) {
 /** A raw request with the service's token (absolute URL or path relative to its base). */
 export async function request(service: Service, path: string, init: RequestInit = {}) {
   const url = path.startsWith("http") ? path : `${BASES[service]}${path}`;
-  const token = await accessToken(service);
+  const token = await accessToken(service, init.signal ?? undefined);
   return fetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
 }
 
 /** One JSON call. Throttling is retried; Fabric long-running operations (202 + Location) are awaited. */
 export async function call<T = any>(service: Service, path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const send = (u: string, m = "GET", b?: unknown) => request(service, u, { method: m, signal, ...(b !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }) });
-  let response = await send(path, method, body);
+  // A deadline reached (the caller's signal) says which call and why, not a bare "The operation was aborted".
+  const late = (status?: number) =>
+    Object.assign(new Error(`Microsoft ${service === "powerbi" ? "Power BI" : service === "graph" ? "Graph" : "Fabric"} did not answer in time (${method} ${path.split("?")[0]}${status ? `, still busy: status ${status}` : ""})`), { status: 504, transient: true });
+  const sendOrLate = (u: string, m = "GET", b?: unknown) => send(u, m, b).catch((e) => Promise.reject(signal?.aborted ? late() : e));
+  let response = await sendOrLate(path, method, body);
   const safe = method === "GET" || method === "PATCH";
   for (let i = 0; i < 4 && (response.status === 429 || (safe && [409, 500, 502, 503, 504].includes(response.status))); i++) {
-    await new Promise((r) => setTimeout(r, (Number(response.headers.get("retry-after")) || 2 ** i) * 1000));
-    response = await send(path, method, body);
+    try {
+      await sleep((Number(response.headers.get("retry-after")) || 2 ** i) * 1000, undefined, { signal });
+    } catch (e) {
+      throw signal?.aborted ? late(response.status) : e;
+    }
+    response = await sendOrLate(path, method, body);
   }
   const location = response.headers.get("location");
   if (response.status === 202 && location && service === "fabric") {
@@ -58,7 +67,7 @@ export async function call<T = any>(service: Service, path: string, method = "GE
 
 export const pbi = <T = any>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => call<T>("powerbi", path, method, body, signal);
 export const fabric = <T = any>(path: string, method?: string, body?: unknown) => call<T>("fabric", path, method, body);
-export const graph = <T = any>(path: string, method?: string, body?: unknown) => call<T>("graph", path, method, body);
+export const graph = <T = any>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => call<T>("graph", path, method, body, signal);
 
 export const scope = (groupId?: string) => (groupId ? `/groups/${groupId}` : "");
 

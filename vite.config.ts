@@ -4,7 +4,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 /**
- * The app (React). `bun dev`: Vite on 3300, the Hub server (API) on 3301, /api forwarded to it.
+ * The app (React). `bun dev`: Vite on 3300, the Assistant server (API) on 3301, /api forwarded to it.
  * `bun run build`: dist/, served by the server itself (`bun run start`).
  */
 export default defineConfig({

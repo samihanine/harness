@@ -46,7 +46,7 @@ export function loadPicture(src: string): Promise<Picture> {
         if (!f) throw new Error(`No template picture ${src}`);
         bytes = new Uint8Array(await f.arrayBuffer());
       } else if (/^https?:\/\//.test(src)) {
-        const r = await fetch(src, { signal: AbortSignal.timeout(15_000), headers: { "User-Agent": "Mozilla/5.0 (Hub presenter)" } });
+        const r = await fetch(src, { signal: AbortSignal.timeout(15_000), headers: { "User-Agent": "Mozilla/5.0 (Assistant presenter)" } });
         if (!r.ok) throw new Error(`HTTP ${r.status} for ${src}`);
         bytes = new Uint8Array(await r.arrayBuffer());
         mime = r.headers.get("content-type") ?? undefined;

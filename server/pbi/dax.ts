@@ -193,7 +193,7 @@ export async function checkValues(dataset: Ref | undefined, table: string, colum
 }
 
 /** Rows as a compact text table for the AI. */
-export function rowsText(rows: Truncated, max = 50) {
+export function rowsText(rows: Truncated, max = 50, cellMax = 120) {
   if (rows.length === 0) return "(no rows)";
   const cut = rows.truncated ? `\n⚠ Cut at the app's limit of ${rows.length} rows (the query returns more): aggregate, filter or TOPN; to know how many, EVALUATE ROW("n", COUNTROWS(<the same table>)).` : "";
   const columns = Object.keys(rows[0]);
@@ -201,7 +201,7 @@ export function rowsText(rows: Truncated, max = 50) {
   const cell = (v: unknown) => {
     const text = String(v ?? "");
     // 32,766 = Power BI's limit for a text value: a value of exactly that length was cut.
-    return text.length > 120 ? `${text.slice(0, 60)}… (${text.length} characters${text.length === 32766 ? ", CUT at Power BI's limit" : ""})` : text;
+    return text.length > cellMax ? `${text.slice(0, Math.min(60, cellMax))}… (${text.length} characters${text.length === 32766 ? ", CUT at Power BI's limit" : ""})` : text;
   };
   const lines = rows.slice(0, max).map((r) => columns.map((c) => cell(r[c])).join(" | "));
   return [columns.join(" | "), ...lines, rows.length > max ? `… ${rows.length - max} more rows` : ""].filter(Boolean).join("\n") + cut;

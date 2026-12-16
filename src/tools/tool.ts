@@ -4,7 +4,8 @@
  * (the embedded report): those call a browser action with `ctx.browser(...)` (src/tools/browser/).
  */
 import { z } from "zod";
-import type { ChatEvent, ChatScope, ScreenId } from "@shared/types";
+import type { ChatEvent, ChatScope, ItemRef, ScreenId } from "@shared/types";
+import type { Writable } from "@server/db/sql";
 
 export type ToolImage = { mediaType: string; data: string };
 /** A text, or a text with pictures (a screenshot) the model sees. */
@@ -21,7 +22,13 @@ export type ConversationState = {
 };
 
 export type ToolContext = {
+  /** The user the conversation runs as (their rows, their Microsoft tokens). */
+  userId: number;
   scope: ChatScope;
+  /** The element the screen works on (the only one it may change, with its own state rows), if any. */
+  item?: ItemRef;
+  /** What SQL may change in this conversation (server/db/sql.ts). */
+  writable: Writable[];
   conversation: ConversationState;
   /** Runs an action in the user's browser (it holds the embedded report) and returns its result. */
   browser: (action: string, args?: Record<string, unknown>) => Promise<any>;

@@ -1,9 +1,11 @@
 /**
  * A fake TrustLayer v2 (as documented) to check the Maia provider's requests and its reading of answers:
- * the first call answers a function call, the next ones a text. Run: bun scripts/checks/maia-mock.ts
+ * the first call answers a function call, the next ones a text. Run (a throwaway database): HUB_DB=/tmp/check.db bun scripts/checks/maia-mock.ts
  */
 import { runChat } from "@server/agent/run";
 import { settings } from "@server/settings";
+import { asUser, run } from "@server/db";
+import { userOf } from "@server/ms/auth";
 let calls = 0;
 const server = Bun.serve({
   port: 3399,
@@ -29,14 +31,16 @@ const s = await settings();
 s.ai.provider = "maia";
 s.ai.model = "claude-sonnet-5-5";
 s.ai.maia = { ...s.ai.maia, url: "http://127.0.0.1:3399", clientId: "id", clientSecret: "secret" };
-const scope = { dataset: { id: "eda77871-2401-4255-ba6c-2fc3c66902a1", name: "Revenue Opportunities" } };
+// A user and a library report (no Microsoft call: the tool's own error is sent back all the same).
+const userId = userOf("maia-check@local");
+const reportId = Number(run("INSERT INTO report (name, kind, detail, pbi_id, owner_id, public) VALUES ('Revenue Opportunities', 'library', 'embed', '2066ecc8-ead6-425b-a465-2475384528f1', ?, 0)", userId).lastInsertRowid);
 for (const message of ["Combien d'opportunités ?", "Non"]) {
   let text = "";
-  await runChat({ conversationId: "maia-check", screen: "trainer", message, scope: { report: { id: "2066ecc8-ead6-425b-a465-2475384528f1", name: "Revenue Opportunities", datasetId: scope.dataset.id } } }, (e) => {
+  await asUser(userId, () => runChat({ conversationId: "maia-check", screen: "trainer", message, scope: { item: { kind: "report", id: reportId } } }, (e) => {
     if (e.type === "text") text += e.text;
     if (e.type === "tool" && e.status !== "running") console.log(`  [${e.name} ${e.status}] ${(e.result ?? "").slice(0, 100)}`);
     if (e.type === "error") console.log("  ERROR", e.error);
-  }, new AbortController().signal);
+  }, new AbortController().signal));
   console.log(`answer: ${text}`);
 }
 server.stop();

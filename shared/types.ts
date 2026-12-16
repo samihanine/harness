@@ -2,50 +2,33 @@
 
 /** A Power BI item: `appId` when opened from a Power BI app, `groupId` its workspace (none: My workspace). */
 export type Ref = { id: string; groupId?: string; appId?: string };
+/** What the user may do with a report: see it, or read and change its definition. */
+export type ReportAccess = "view" | "edit";
+/** A report or a model as Power BI describes it (server/pbi/resolve.ts). */
+export type ReportRef = Ref & { name: string; datasetId?: string; datasetGroupId?: string; access?: ReportAccess; webUrl?: string };
+export type DatasetRef = Ref & { name: string; access?: "view" | "edit" };
 
 export type ScreenId = "trainer" | "builder" | "scientist" | "presenter" | "teams";
 
-/**
- * A report as the app keeps it. `access`: "edit" when its PBIR definition can be read and written (the
- * Builder writes it), "editor" when it can be edited only through the Power BI editor (older PBIR-Legacy
- * format, or a definition the API refuses: the Builder works in the embedded editor), "view" otherwise.
- * `structure`: its structure read once (pages, visuals, fields), refreshed on demand.
- */
-/** "edit": the Builder's copy of a dropped .pbix (its definition is written). */
-export type ReportAccess = "view" | "edit";
-export type ReportRef = Ref & { name: string; datasetId?: string; datasetGroupId?: string; access?: ReportAccess; webUrl?: string; structure?: unknown; structureAt?: string };
-export type DatasetRef = Ref & { name: string; access?: "view" | "edit" };
-
-/** A project: a name and a Confluence folder whose pages are the context of the conversations. */
-/** The catalog (Confluence): one page per report or model — its name, Power BI link and description. */
-export type LibraryKind = "report" | "dataset";
-export type LibraryEntry = { pageId: string; name: string; url: string; description: string; pageUrl?: string; id?: string; groupId?: string; appId?: string; error?: string };
-
-/** A project: a sub-folder of the Confluence projects folder (its id is the folder's). */
-export type Project = { id: string; name: string; pages?: number; at?: string; url?: string; error?: string };
+/** An element of the database a screen works on (src/prompts/tables.ts says what each is). */
+export type ItemKind = "report" | "dataset" | "presentation" | "analysis" | "messenger" | "layout" | "resource";
+export type ItemRef = { kind: ItemKind; id: number };
 
 /** A file sent to the server (image for the AI, Excel / CSV for the Data Scientist, PowerPoint for the Presenter). */
 export type FileRef = { id: string; name: string; type: string; size: number };
 
 /**
- * What the screen works on, sent with every message: the server reads nothing from the browser's storage.
- * `doc`: the document the AI edits on this screen (an analysis, a deck, a page draft), the browser's copy being the reference.
+ * What a message is about, sent with it: the element it may change (`item`: the screen's report, presentation,
+ * analysis…), the library items it may only read (`inspirations`), the documents given whole (`resources`), files
+ * attached. Everything else the AI reads in the database.
  */
 export type ChatScope = {
-  report?: ReportRef;
-  dataset?: DatasetRef;
-  /** Reports the Builder takes as inspiration. */
-  references?: ReportRef[];
-  /** Models and files the Data Scientist works with. */
-  datasets?: DatasetRef[];
+  item?: ItemRef;
+  inspirations?: ItemRef[];
+  resources?: number[];
   files?: FileRef[];
-  /** Projects chosen in the chat: their Confluence pages are the conversation's context. */
-  projects?: string[];
-  /** Structures and models the browser already holds (read once, refreshed on demand): not read again. */
-  models?: Record<string, unknown>;
-  /** Presenter: the visual templates (the browser's, favorites marked) the slides are drawn with. */
-  templates?: unknown[];
-  doc?: unknown;
+  /** Teams: the assistant and the chat it answers in. */
+  teams?: { messengerId: number; chat: string; chatId: string };
 };
 
 export type AskQuestion = { question: string; options: string[]; multiple?: boolean };
@@ -81,7 +64,7 @@ export type ChatRequest = {
 
 /* --------------------------------- Settings -------------------------------- */
 
-export type Provider = "anthropic" | "maia" | "claude-code";
+export type Provider = "anthropic" | "maia" | "maia-web" | "claude-code";
 
 /** Public view of the settings: secrets are never sent to the browser, only whether they are set. */
 export type PublicSettings = {
@@ -93,10 +76,11 @@ export type PublicSettings = {
     maxSteps: number;
     anthropic: { keySet: boolean };
     maia: { url: string; clientIdSet: boolean; clientSecretSet: boolean; maison: string; useCaseId: string; environment: string };
+    /** MAIA web (maia.lvmh.com API): whether tokens are pasted, when they expire, whose they are. */
+    maiaWeb: { envSet: boolean; expiresAt?: number; user?: string };
     claudeCode: { baseUrl: string; headers: string; keyHelper: string; keySet: boolean };
   };
   powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number };
-  confluence: { url: string; email: string; keySet: boolean; projectsFolderId: string; reportsFolderId: string; datasetsFolderId: string; /** The catalog can be changed from Settings (CONFLUENCE_CATALOG_EDIT). */ catalogEdit: boolean };
   /** Settings given by the .env file (the values a reset goes back to). */
   env: string[];
 };
@@ -104,15 +88,16 @@ export type PublicSettings = {
 /** A change of the settings from the browser: secrets may be written, never read. */
 export type SettingsPatch = {
   general?: Partial<PublicSettings["general"]>;
-  ai?: Partial<Omit<PublicSettings["ai"], "anthropic" | "maia" | "claudeCode">> & {
+  ai?: Partial<Omit<PublicSettings["ai"], "anthropic" | "maia" | "maiaWeb" | "claudeCode">> & {
     anthropicKey?: string;
     maia?: Partial<{ url: string; clientId: string; clientSecret: string; maison: string; useCaseId: string; environment: string }>;
+    /** The pasted .env text (VITE_MAIA_BEARER=…, VITE_MAIA_TOKENID=…). */
+    maiaWeb?: { env?: string };
     claudeCode?: Partial<{ baseUrl: string; headers: string; keyHelper: string; key: string }>;
   };
   powerbi?: Partial<PublicSettings["powerbi"]>;
-  confluence?: Partial<{ url: string; email: string; key: string; projectsFolderId: string; reportsFolderId: string; datasetsFolderId: string }>;
 };
 
 export const SCREENS: ScreenId[] = ["trainer", "builder", "scientist", "presenter", "teams"];
 
-/** The project of the Confluence folder of the settings (CONFLUENCE_FOLDER_ID). */
+

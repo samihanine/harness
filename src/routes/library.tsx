@@ -1,0 +1,155 @@
+/**
+ * Library: the database's tables as the user may see them, each in a grid to read and change (as the assistant does:
+ * their own rows only, checked). Semantic models, reports and SharePoint documents are added by their link and read
+ * again in one click; everything the user may see is downloaded as JSON.
+ */
+import { useEffect, useState } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { BarChart3Icon, BotIcon, DatabaseIcon, DownloadIcon, FileTextIcon, FlaskConicalIcon, LayoutTemplateIcon, Loader2Icon, MessagesSquareIcon, PlusIcon, PresentationIcon, RefreshCwIcon, TableIcon } from "lucide-react";
+import { toast } from "sonner";
+import { Workspace } from "@/components/workspace";
+import { DataGrid } from "@/components/data-grid";
+import { AddDialog } from "@/components/pickers";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { errorText, get, post } from "@/lib/api";
+import { dbChanged } from "@/lib/db";
+import { useLocal } from "@/lib/store";
+
+export const Route = createFileRoute("/library")({ component: Library, validateSearch: (q: Record<string, unknown>) => ({ tab: typeof q.tab === "string" ? q.tab : undefined }) });
+
+type TabId = "dataset" | "report" | "resource" | "presentation" | "analysis" | "layout" | "messenger" | "conversation" | "tables";
+const TABS: { id: TabId; label: string; icon: React.ReactNode; hint: string }[] = [
+  { id: "dataset", label: "Semantic models", icon: <DatabaseIcon />, hint: "Power BI models added by their link: their tables, columns, measures and relationships are read when added (Refresh reads them again). Public ones are everyone's." },
+  { id: "report", label: "Reports", icon: <BarChart3Icon />, hint: "Power BI reports: added by link (read only: shown and taken as inspiration) or dropped as .pbix in the Builder (changed by the assistant). Its definition is read when the access allows it, else it is embed only." },
+  { id: "resource", label: "Documents", icon: <FileTextIcon />, hint: "SharePoint / OneDrive documents by their link (a folder's link adds its files), read as markdown. The assistant finds them by their name and description: write a good description." },
+  { id: "presentation", label: "Presentations", icon: <PresentationIcon />, hint: "Your presentations (Presenter): slides, their Power BI views and filters." },
+  { id: "analysis", label: "Analyses", icon: <FlaskConicalIcon />, hint: "Your analyses (Data Scientist): sources, tables, columns, filters, formats." },
+  { id: "layout", label: "Layouts", icon: <LayoutTemplateIcon />, hint: "Slide layouts: the company's (built in) and everyone's public ones, reusable in every presentation." },
+  { id: "messenger", label: "Teams assistants", icon: <BotIcon />, hint: "Your Teams assistants and their settings." },
+  { id: "conversation", label: "Conversations", icon: <MessagesSquareIcon />, hint: "Your conversations with the assistants." },
+  { id: "tables", label: "All tables", icon: <TableIcon />, hint: "Every table the assistant reads and writes." },
+];
+const COLUMNS: Partial<Record<TabId, string[]>> = {
+  dataset: ["id", "name", "description", "public", "workspace_id", "pbi_id", "warnings", "refreshed_at"],
+  report: ["id", "name", "description", "kind", "detail", "dataset_id", "public", "format", "refreshed_at"],
+  resource: ["id", "name", "description", "type", "characters", "public", "error", "modified_at", "last_refresh"],
+  presentation: ["id", "title", "description", "updated_at"],
+  analysis: ["id", "title", "description", "updated_at"],
+  layout: ["id", "key", "name", "description", "look", "favorite", "builtin", "public"],
+  messenger: ["id", "name", "description", "enabled", "mode", "audience", "max_per_hour", "can_dax", "can_gif", "can_excel", "can_powerpoint", "can_powerbi"],
+  conversation: ["id", "screen", "title", "item_kind", "item_id", "rating", "comment", "updated_at"],
+};
+
+function AddResource({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const [url, setUrl] = useState("");
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const add = async () => {
+    setBusy(true);
+    try {
+      const r = await post<{ ids: number[] }>("/library/resources", { url: url.trim(), description: description.trim() || undefined });
+      toast.success(`${r.ids.length} document${r.ids.length > 1 ? "s" : ""} added.`);
+      dbChanged();
+      onOpenChange(false);
+      setUrl("");
+      setDescription("");
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-xl rounded-3xl">
+        <DialogHeader>
+          <DialogTitle>Add documents</DialogTitle>
+        </DialogHeader>
+        <div className="text-[13px] text-muted-foreground">The link of a SharePoint or OneDrive document (pdf, Word, Excel, PowerPoint, csv, text…), or of a folder: its files are added (not its sub-folders; pages are not). Each is read as markdown, whole.</div>
+        <input autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://….sharepoint.com/…" className="input" />
+        <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder="What it is (the assistant chooses documents by their description)" className="input h-auto py-2" />
+        <Button variant="dark" disabled={busy || !/^https:\/\//.test(url.trim())} onClick={() => void add()}>{busy ? <Loader2Icon className="animate-spin" /> : <PlusIcon />} Add</Button>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Reads a library item again from Power BI or SharePoint. */
+function RefreshButton({ kind, id }: { kind: "dataset" | "report" | "resource"; id: number }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button variant="ghost" size="icon-sm" title="Read it again" disabled={busy} onClick={() => {
+      setBusy(true);
+      post(`/library/${kind}s/${id}/refresh`, {}).then(() => (toast.success("Read again."), dbChanged()), (e) => toast.error(errorText(e))).finally(() => setBusy(false));
+    }}>
+      {busy ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+    </Button>
+  );
+}
+
+function AllTables() {
+  const [tables, setTables] = useState<string[]>();
+  const [table, setTable] = useLocal("library:table", "dataset");
+  useEffect(() => void get<string[]>("/db").then(setTables, (e) => toast.error(errorText(e))), []);
+  return (
+    <div className="flex min-h-0 flex-1 gap-3">
+      <div className="w-52 shrink-0 overflow-auto rounded-2xl border p-1.5">
+        {(tables ?? []).map((t) => (
+          <button key={t} onClick={() => setTable(t)} className={`block w-full truncate rounded-lg px-2.5 py-1 text-left font-mono text-[12.5px] ${t === table ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"}`}>{t}</button>
+        ))}
+      </div>
+      <DataGrid key={table} table={table} className="min-w-0 flex-1" />
+    </div>
+  );
+}
+
+function Library() {
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: "/library" });
+  const tab = (TABS.some((t) => t.id === search.tab) ? search.tab : "dataset") as TabId;
+  const setTab = (t: TabId) => void navigate({ search: { tab: t }, replace: true });
+  const [adding, setAdding] = useState<"dataset" | "report" | "resource">();
+  const info = TABS.find((t) => t.id === tab)!;
+  const addable = tab === "dataset" || tab === "report" || tab === "resource";
+  return (
+    <Workspace
+      screen="library"
+      title="Library"
+      tabs={TABS.map(({ id, label, icon }) => ({ id, label, icon }))}
+      tab={tab}
+      onTab={setTab}
+      scroll={false}
+      actions={
+        <>
+          {addable && <Button variant="dark" size="sm" onClick={() => setAdding(tab)}><PlusIcon /> Add by link</Button>}
+          <Button variant="outline" size="sm" asChild><a href="/api/library/export" download><DownloadIcon /> Export (JSON)</a></Button>
+        </>
+      }
+    >
+      <div className="flex min-h-0 flex-1 flex-col gap-3 p-5">
+        <div className="text-[13px] text-muted-foreground">{info.hint} Double-click a cell to change it.</div>
+        {tab === "tables" ? (
+          <AllTables />
+        ) : (
+          <DataGrid
+            key={tab}
+            table={tab}
+            columns={COLUMNS[tab]}
+            className="flex-1"
+            canAdd={!addable && tab !== "conversation"}
+            actions={addable ? (r) => <RefreshButton kind={tab as "dataset" | "report" | "resource"} id={Number(r.id)} /> : undefined}
+          />
+        )}
+      </div>
+      {(adding === "dataset" || adding === "report") && (
+        <AddDialog kind={adding} open onOpenChange={(o) => !o && setAdding(undefined)} onAdd={async (link) => {
+          await post(`/library/${adding}s`, { link });
+          toast.success(`${adding === "report" ? "Report" : "Semantic model"} added.`);
+          dbChanged();
+        }} />
+      )}
+      <AddResource open={adding === "resource"} onOpenChange={(o) => !o && setAdding(undefined)} />
+    </Workspace>
+  );
+}
