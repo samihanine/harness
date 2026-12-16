@@ -57,7 +57,11 @@ export function useChat(o: ChatOptions) {
   useVersion();
   const [search, setSearch] = useScreenSearch();
   const lastKey = (item?: ItemRef) => `chat:${o.screen}:${itemKey(item)}`;
-  const currentId = search.c ?? readLocal(lastKey(o.item), "");
+  // The conversation just chosen here, shown at once (the address follows a moment later; choosing the one it already
+  // has would not change it at all): the address wins again as soon as it changes.
+  const [picked, setPicked] = useState<{ id: string; key: string }>();
+  useEffect(() => setPicked(undefined), [search.c]);
+  const currentId = picked && picked.key === lastKey(o.item) ? picked.id : (search.c ?? readLocal(lastKey(o.item), ""));
   const opts = useRef(o);
   opts.current = o;
 
@@ -92,6 +96,7 @@ export function useChat(o: ChatOptions) {
   const select = useCallback(
     (id: string, item?: string) => {
       writeLocal(lastKey(opts.current.item), id);
+      if (!item || item === String(opts.current.item?.id ?? "")) setPicked({ id, key: lastKey(opts.current.item) });
       setSearch({ c: id || undefined, ...(item && item !== String(opts.current.item?.id ?? "") ? { item } : {}) });
     },
     [setSearch], // eslint-disable-line react-hooks/exhaustive-deps
@@ -272,5 +277,7 @@ export const toolLabel = (name: string) =>
     create_report: "Creating the report…",
     import_file: "Importing the file…",
     read_powerpoint: "Reading the PowerPoint…",
+    search_documents: "Searching the documents…",
+    read_document: "Reading a document…",
     undo: "Undoing…",
   })[name] ?? "Working…";

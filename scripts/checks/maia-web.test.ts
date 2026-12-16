@@ -128,4 +128,11 @@ describe("maia web wrapper", () => {
     expect(text.text).not.toContain("tool_calls");
     expect(calls.at(-1)!.body.message).toContain("count the brackets");
   });
+  test("an empty answer marked invalid is an error, not a refusal", async () => {
+    const fetcher = (async (url: string) =>
+      url.endsWith("/conversations") ? Response.json({ conversation: "c" })
+      : new Response(`event: start\ndata: {"model": "m"}\n\nevent: done\ndata: {"valid": false}\n\n`, { headers: { "Content-Type": "text/event-stream" } })) as unknown as typeof fetch;
+    const r = maiaWebChat(() => creds, () => "conv-4", fetcher).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: sqlTool, model: "auto", effort: "low", signal: new AbortController().signal });
+    await expect(r).rejects.toThrow("too long");
+  });
 });

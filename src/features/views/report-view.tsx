@@ -43,8 +43,9 @@ function Zoom({ report, element }: { report: Report; element: HTMLElement | null
 
 export function ReportFrame({ embed, refOf }: { embed: ReturnType<typeof useEmbed>; refOf?: Ref }) {
   return (
-    <div className="relative min-h-0 flex-1 p-3">
-      <div ref={embed.element} className="h-full w-full overflow-hidden rounded-2xl bg-muted/40 [&_iframe]:border-0" />
+    // Edge to edge: the report fills its area, no margin or frame around it.
+    <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div ref={embed.element} className="h-full w-full [&_iframe]:block [&_iframe]:border-0" />
       {embed.report && <Zoom report={embed.report} element={embed.element.current} />}
       {refOf && embed.loading && (
         <div className="absolute inset-0 flex items-center justify-center gap-2 text-[13px] text-muted-foreground">

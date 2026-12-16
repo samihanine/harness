@@ -3,7 +3,7 @@
 User asks: "fais-moi une présentation sur…", "un pptx des ventes de…", "prépare un deck pour…".
 
 ## Flow
-1. Get the content first: the figures (`run_dax`, never invented), the documents (`resource`) when the subject is a report or a process.
+1. Get the content first: the figures (`run_dax`, never invented), the documents (`search_documents`, `read_document`) when the subject is a report or a process.
 2. Plan the story: cover → (agenda if more than 5 slides) → one slide per message → conclusion / next steps. 4 to 8 slides.
 3. Choose the layouts (`SELECT id, key, name, look, description, example FROM layout`): use ONLY those; you cannot create or change a layout.
 4. One `sql` call: INSERT INTO presentation, then every slide (position, layout_id, markdown, fields). For each slide pick the layout by content: figures → table; 2 to 5 parallel points → cards or bands; steps → steps or flow; key points → list; text + picture → split; a Power BI view → a slide_visual in a powerbi slot.

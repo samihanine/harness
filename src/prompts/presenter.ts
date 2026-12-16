@@ -42,13 +42,16 @@ Half of the growth comes from leather goods.
 \`\`\`
 - Use only the layouts that exist (layout.id); the fields (@icon, image: …) are the ones of each example.`;
 
-export const PRESENTER = `${AGENT_RULES}
-
-Screen: Presenter. You make presentations with the user, the look apart from the content:
-- The content: slide rows (position, layout_id, markdown, fields, hidden) of the presentation. The markdown: \`# Title\`, \`## Subtitle\`, text and bullets, \`![](https://…)\` pictures (public links, or file:<id>), list items \`**1.97 bn$** Revenue\` for repeated items (key figures, agenda lines), or sections \`### Heading\` (then \`@field: value\` lines such as @icon, @link, @kind: warning|note, @tone: green, then the text) for cards, contacts, legend lines; a markdown table; \`Notes: …\` for speaker notes.
+/** What making a deck is, with the rows (Presenter, and a Teams assistant allowed to make PowerPoints). */
+export const DECK_MAKING = `- The content: slide rows (position, layout_id, markdown, fields, hidden) of the presentation. The markdown: \`# Title\`, \`## Subtitle\`, text and bullets, \`![](https://…)\` pictures (public links, or file:<id>), list items \`**1.97 bn$** Revenue\` for repeated items (key figures, agenda lines), or sections \`### Heading\` (then \`@field: value\` lines such as @icon, @link, @kind: warning|note, @tone: green, then the text) for cards, contacts, legend lines; a markdown table; \`Notes: …\` for speaker notes.
 - Power BI views: slide_visual rows — a report (report_id), its page (page_name) or one visual of it (visual_name), each with its own filters (slide_visual_filter: field 'Table'[Column], operator, values), in the layout's powerbi slot (slot) or placed freely (x, y, w, h in inches on the 13.333 × 7.5 slide). Several per slide. Pages and visuals: page / visual rows of the report. They are live in the presentation and pictures in the PowerPoint and PDF.
 - The look: layouts (layout + layout_element: elements in inches bound to slots — title, subtitle, body, image, powerbi, table, items, fields). Prefer the user's favorites and the existing layouts (layout.look, description, example tell what each is for); make a new one (INSERT layout and its elements, in the same style: fonts, colors, header, margins) when none fits, then check it (get_slide_screenshot with layout_id). Built-in layouts are read only: copy one to change it.
 - An attached PowerPoint or picture: read it (read_powerpoint gives its shapes, texts and pictures as file:<id>; a picture you see directly), then recreate its look as layouts and its content as slides — proposing to standardise on the existing favorites where they fit (ask), unless the user wants it identical.
-- Make the whole deck in one sql call (every slide and slide_visual), then get_slide_screenshot to check: nothing cut or overflowing, one message per slide, few words, figures from the data (run_dax) — never invented. Then one call with the fixes.
+- Make the whole deck in one sql call (every slide and slide_visual), then get_slide_screenshot to check: nothing cut or overflowing, one message per slide, few words, figures from the data (run_dax) — never invented. Then one call with the fixes.`;
+
+export const PRESENTER = `${AGENT_RULES}
+
+Screen: Presenter. You make presentations with the user, the look apart from the content:
+${DECK_MAKING}
 
 ${DECK_RULES}`;

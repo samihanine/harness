@@ -66,14 +66,32 @@ export async function deleteRow(name: string, id: string) {
 }
 
 /** Everything the user may see, as JSON (the library and their work; documents' markdown included). */
+/** Every row of a table the user may see, every column but the hidden ones (documents' markdown whole). */
+function allRows(name: string, userId: number) {
+  const a = TABLES[name];
+  const hidden = new Set(a.hidden ?? []);
+  const cols = columnsOf(name).filter((c) => !hidden.has(c.name)).map((c) => c.name);
+  return { cols, rows: rows<Record<string, unknown>>(`SELECT ${cols.map(q).join(", ")} FROM ${q(name)} WHERE ${a.visible.replaceAll("main.", "").replaceAll("$u", String(userId))}`) };
+}
+
+/** A CSV cell: quoted when needed, objects as JSON. */
+const csvCell = (v: unknown) => {
+  if (v === null || v === undefined) return "";
+  const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+  return /[",\r\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+/** One table as a file (the Library's "Export" of a table): JSON (rows as objects) or CSV (";" and UTF-8 with BOM: Excel in French opens it in columns). */
+export function exportTable(name: string, format: "json" | "csv") {
+  if (!TABLES[name] || name === "user") throw Object.assign(new Error(`No table ${name}`), { status: 404 });
+  const { cols, rows: list } = allRows(name, currentUserId());
+  if (format === "json") return { type: "application/json", body: JSON.stringify(list, null, 2) };
+  return { type: "text/csv; charset=utf-8", body: `\ufeff${[cols.join(";"), ...list.map((r) => cols.map((c) => csvCell(r[c])).join(";"))].join("\r\n")}` };
+}
+
 export function exportAll() {
   const userId = currentUserId();
   const out: Record<string, unknown[]> = {};
-  for (const [name, a] of Object.entries(TABLES)) {
-    if (name === "user") continue;
-    const hidden = new Set(a.hidden ?? []);
-    const cols = columnsOf(name).filter((c) => !hidden.has(c.name)).map((c) => q(c.name));
-    out[name] = rows(`SELECT ${cols.join(", ")} FROM ${q(name)} WHERE ${a.visible.replaceAll("main.", "").replaceAll("$u", String(userId))}`);
-  }
+  for (const name of Object.keys(TABLES)) if (name !== "user") out[name] = allRows(name, userId).rows;
   return { exportedAt: new Date().toISOString(), user: row("SELECT account, name FROM user WHERE id = ?", userId), tables: out };
 }

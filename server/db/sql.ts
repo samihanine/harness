@@ -394,7 +394,15 @@ const cell = (v: unknown, max: number) => {
   return one.length > max ? `${one.slice(0, max)}…(+${one.length - max} chars)` : one;
 };
 
-/** A result as the AI reads it: a table per SELECT (a single row's cells whole: a document's markdown is read entire), changes counted. */
+/** A document's text is not read through SQL (it would fill the conversation): read_document gives it by parts. */
+const DOC_CHARS = 2_000;
+const oneCell = (col: string, v: unknown) => {
+  if (v === null || v === undefined) return "NULL";
+  const s = typeof v === "string" ? v : JSON.stringify(v);
+  return col === "markdown" && s.length > DOC_CHARS ? `${s.slice(0, DOC_CHARS)}…(+${s.length - DOC_CHARS} chars: a document is read with read_document / search_documents)` : s;
+};
+
+/** A result as the AI reads it: a table per SELECT (a single row's cells whole, but a document's markdown: read_document), changes counted. */
 export function resultText(r: SqlResult) {
   const out: string[] = [];
   r.results.forEach((x, i) => {
@@ -403,7 +411,7 @@ export function resultText(r: SqlResult) {
     else if (x.rows) {
       if (!x.rows.length) out.push(`${head}(no rows)`);
       else if (x.rows.length === 1 && x.columns!.length <= 40) {
-        out.push(`${head}1 row:\n${x.columns!.map((col) => `${col}: ${x.rows![0][col] === null ? "NULL" : typeof x.rows![0][col] === "string" ? x.rows![0][col] : JSON.stringify(x.rows![0][col])}`).join("\n")}`);
+        out.push(`${head}1 row:\n${x.columns!.map((col) => `${col}: ${oneCell(col, x.rows![0][col])}`).join("\n")}`);
       } else {
         const lines = [`| ${x.columns!.join(" | ")} |`, ...x.rows.map((row) => `| ${x.columns!.map((col) => cell(row[col], 400)).join(" | ")} |`)];
         out.push(`${head}${x.rows.length} rows${x.truncated ? ` (+${x.truncated} more: add LIMIT / WHERE)` : ""}:\n${lines.join("\n")}`);

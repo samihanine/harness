@@ -386,6 +386,8 @@ export async function completeWithTools(
 
 /* ------------------------------ App provider ------------------------------- */
 
+const INVALID_EMPTY = "MAIA returned an empty answer marked invalid. This usually means its conversation became too long (big tool results or documents): start a new conversation, or ask for one thing at a time.";
+
 /** The app's provider (Settings › AI › MAIA web): `credentials` read at each call (tokens change every ~30 min). */
 export function maiaWebChat(credentials: () => MaiaWebCredentials | undefined | Promise<MaiaWebCredentials | undefined>, conversationId: () => string, fetcher?: typeof fetch): ChatProvider {
   return {
@@ -396,6 +398,9 @@ export function maiaWebChat(credentials: () => MaiaWebCredentials | undefined | 
       if (creds.expiresAt && creds.expiresAt < Date.now()) throw new AuthError(`The MAIA tokens expired at ${new Date(creds.expiresAt).toLocaleTimeString()}: paste the new ones in Settings › AI.`);
       const r = await completeWithTools(new MaiaWebClient(creds, fetcher), { system: req.system, messages: req.messages, tools: req.tools, model: req.model, signal: req.signal, onText: req.onText, sessionKey: conversationId() });
       const calls = r.message.content.some((b) => b.type === "tool_call");
+      const said = r.message.content.some((b) => b.type === "text" && b.text.trim());
+      // Marked invalid with nothing said: MAIA failed to answer (most often its conversation got too long), not a refusal.
+      if (!r.valid && !calls && !said) throw new Error(INVALID_EMPTY);
       return { message: r.message, stop: !r.valid && !calls ? "refusal" : calls ? "tool_use" : "end", usage: r.usage };
     },
   };

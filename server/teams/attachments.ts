@@ -7,6 +7,7 @@ import ExcelJS from "exceljs";
 import { gifFrames, rasterize } from "../capture/browser";
 import { pbixSummary } from "../pbi/pbix";
 import { Pptx } from "../pptx/ooxml";
+import { saveFile } from "../files";
 import { slidePictures } from "../pptx/render";
 
 export type AttachmentKind = "image" | "gif" | "excel" | "powerbi" | "powerpoint";
@@ -78,7 +79,9 @@ async function readDeck(name: string, data: Uint8Array, o: { slides?: number[] }
   } catch {
     images = undefined;
   }
-  return { text: `Presentation "${name}": ${slides.length} slides.\n\n${text}`, images };
+  // Kept as a file of the app: read_powerpoint reads its look (shapes in inches, pictures) to recreate it as layouts.
+  const kept = await saveFile(data, name, "application/vnd.openxmlformats-officedocument.presentationml.presentation").catch(() => undefined);
+  return { text: `Presentation "${name}": ${slides.length} slides.${kept ? ` Its look (shapes, places, pictures): read_powerpoint with file "${kept.id}".` : ""}\n\n${text}`, images };
 }
 
 async function readReport(name: string, data: Uint8Array): Promise<ReadOutput> {

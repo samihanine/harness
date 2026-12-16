@@ -9,6 +9,7 @@ import type { Writable } from "../db/sql";
 import type { Tool } from "@/tools/tool";
 import { describeTables, sql, undo } from "@/tools/db/sql";
 import { createReport } from "@/tools/db/create-report";
+import { readDocument, searchDocuments } from "@/tools/documents/documents";
 import { runDax } from "@/tools/powerbi/run-dax";
 import { getPageScreenshot } from "@/tools/powerbi/screenshot";
 import { getVisualData } from "@/tools/powerbi/visual-data";
@@ -42,7 +43,7 @@ const SLIDE_TABLES = ["presentation", "slide", "slide_visual", "slide_visual_fil
 const ANALYSIS_TABLES = ["analysis", "source", "analysis_table", "analysis_column", "analysis_filter", "analysis_format"];
 const conversation = (t: TurnInfo): Writable => ({ kind: "conversation", id: t.conversationId });
 const own = (t: TurnInfo, kind: ItemRef["kind"]) => (t.item?.kind === kind ? [{ kind, id: t.item.id } as Writable] : [{ created: true, kinds: [kind] } as Writable]);
-const read = [sql, describeTables, runDax];
+const read = [sql, describeTables, runDax, searchDocuments, readDocument];
 
 const AGENTS: Record<ScreenId, ScreenAgent> = {
   trainer: {
@@ -80,10 +81,10 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
       const caps = t.capabilities ?? ({} as MessengerCapabilities);
       const documents = caps.excel || caps.powerpoint || caps.powerbi;
       return [
-        sql, describeTables, ...(caps.dax ? [runDax] : []), ...TEAMS_TOOLS.filter((x) => x !== sendGif || caps.gif),
+        sql, describeTables, searchDocuments, readDocument, ...(caps.dax ? [runDax] : []), ...TEAMS_TOOLS.filter((x) => x !== sendGif || caps.gif),
         ...(documents ? [importMessageFile, attachDocument, undo] : []),
-        ...(caps.excel ? [getTableData] : []), ...(caps.powerpoint ? [getSlideScreenshot] : []),
-        ...(caps.powerbi ? [createReport, sendReportPicture] : [getPageScreenshot]),
+        ...(caps.excel ? [getTableData] : []), ...(caps.powerpoint ? [getSlideScreenshot, readPowerPoint] : []),
+        ...(caps.powerbi ? [createReport, sendReportPicture] : []), ...(!caps.powerbi || caps.powerpoint ? [getPageScreenshot] : []),
       ];
     },
     writable: (t) => {
@@ -91,7 +92,8 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
       if (!t.scope.teams) return t.item?.kind === "messenger" ? [{ kind: "messenger", id: t.item.id }] : [];
       const caps = t.capabilities;
       const kinds = [caps?.excel && "analysis", caps?.powerpoint && "presentation"].filter(Boolean) as ("analysis" | "presentation")[];
-      return [...(kinds.length ? [{ created: true, kinds } as Writable] : []), ...t.created.map((c) => ({ kind: c.kind, id: c.id }) as Writable), conversation(t)];
+      // A PowerPoint assistant also makes its owner's layouts, as the Presenter does.
+      return [...(kinds.length ? [{ created: true, kinds } as Writable] : []), ...(caps?.powerpoint ? [{ owned: true, kinds: ["layout"] } as Writable] : []), ...t.created.map((c) => ({ kind: c.kind, id: c.id }) as Writable), conversation(t)];
     },
   },
 };

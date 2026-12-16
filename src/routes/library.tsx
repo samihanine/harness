@@ -99,7 +99,16 @@ function AllTables() {
           <button key={t} onClick={() => setTable(t)} className={`block w-full truncate rounded-lg px-2.5 py-1 text-left font-mono text-[12.5px] ${t === table ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"}`}>{t}</button>
         ))}
       </div>
-      <DataGrid key={table} table={table} className="min-w-0 flex-1" />
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[13px] font-medium">{table}</span>
+          <div className="flex-1" />
+          {/* This table alone, every row you may see (a document's markdown whole). */}
+          <Button variant="outline" size="sm" asChild><a href={`/api/db/${table}/export.json`} download><DownloadIcon /> JSON</a></Button>
+          <Button variant="outline" size="sm" asChild><a href={`/api/db/${table}/export.csv`} download><DownloadIcon /> CSV</a></Button>
+        </div>
+        <DataGrid key={table} table={table} className="min-h-0 flex-1" />
+      </div>
     </div>
   );
 }

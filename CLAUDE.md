@@ -51,9 +51,12 @@ executable (the app, the headless browser's scripts and the template's pictures 
   into rows (a model's tables, columns, measures, relationships; a report's pages, visuals, fields, properties,
   filters, bookmarks); "Refresh" reads them again. Embed-only reports (`kind: library`, `detail: embed` when the definition cannot be read: pages, visuals, fields, filters and slicer selections from the embed) are distinguished from .pbix
   reports (`kind: pbix`). A model in use cannot be deleted. Resources are SharePoint / OneDrive documents by link,
-  converted to markdown (`server/library/markdown.ts`), one document = one row read whole; a folder's link adds its
-  direct children (no .aspx pages); descriptions are written by people. The AI may read every resource; the ones chosen
-  in the chat header (or a messenger's) are given whole at the start. JSON export: `/api/library/export`.
+  converted to markdown (`server/library/markdown.ts`), one document = one row; a folder's link adds its
+  direct children (no .aspx pages); descriptions are written by people. The AI reads documents a bounded piece at a
+  time (`server/library/passages.ts`): `search_documents` (keywords → best passages, 8 000 characters at most) and
+  `read_document` (parts of ~6 000 characters, outline first), never their markdown through SQL; the ones chosen in the
+  chat header (or a messenger's) are announced with their sections. A tool result is cut at 30 000 characters. JSON
+  export: `/api/library/export`, each table alone as JSON or CSV: `/api/db/<table>/export.json|csv`.
 - Builder: the user drops a .pbix (live-connected: the Build permission is enough); it is imported into their My
   workspace (`server/pbi/pbix.ts`) and becomes rows; a change to the rows is pushed back to Power BI (`elements/report.ts`,
   status polled, the embed reloads). The embed has an Edit mode (Power BI authoring): a save there reads the rows again.
@@ -73,7 +76,8 @@ executable (the app, the headless browser's scripts and the template's pictures 
   library report (row id or Power BI id; page name or display name) with nothing around it; x, y, w, h (page pixels)
   cut a rectangle scaled to the frame, else the whole page; not found: a grey 400×200 box.
 - Messager (`server/teams/`): Teams assistants as rows (`messenger`, `messenger_chat`), each watching its chat every 4 s,
-  answering or NO_REPLY, reading only, with chosen documents and models. Check: `scripts/checks/teams-mock.ts`.
+  answering or NO_REPLY, reading only, with chosen documents and models. With PowerPoint allowed, it makes decks as the Presenter does
+  (its owner's layouts too, `read_powerpoint` on a deck sent in the chat). Check: `scripts/checks/teams-mock.ts`.
 - Conversations: the item and the conversation are in the address (`?item=…&c=…`, `src/lib/params.ts`); each runs on its
   own. The browser reads rows through `src/lib/db.ts` (`useRows`), refreshed after every tool step (`dbChanged()`).
 - Settings: the .env file gives the defaults (`.env.example`), changes in Settings are saved over them, "Reset to .env"

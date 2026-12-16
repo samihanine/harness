@@ -157,7 +157,7 @@ export const TABLE_DOCS: Record<string, TableDoc> = {
   resource: {
     group: "resources",
     table:
-      "A document (SharePoint / OneDrive: Word, PDF, Excel, PowerPoint…) read as markdown: the team's documentation, project notes, definitions. Read one whole with SELECT markdown FROM resource WHERE id = …; search them with WHERE markdown LIKE '%word%' (or instr) before saying something is not documented.",
+      "A document (SharePoint / OneDrive: Word, PDF, Excel, PowerPoint…) read as markdown: the team's documentation, project notes, definitions. Never SELECT its markdown: search_documents finds the passages that matter (keywords), read_document reads a document part by part (part 1 has the outline). Search them before saying something is not documented.",
     columns: { characters: "the markdown's length", error: "why it could not be read" },
   },
 
@@ -174,7 +174,7 @@ export const SQL_RULES = `Working with the database (tool sql):
 - Everything the app holds is in SQLite tables: read them with SELECT, change them with INSERT / UPDATE / DELETE. Files (Power BI reports, PowerPoint, Excel) are made from the rows: you change rows, never files.
 - Send several statements in one call (they run in order, in one transaction: all kept or none). Read what you need in one call (several SELECTs), then change in one call.
 - Only the element of this conversation can be changed (said in each message); everything else is read only. A refused batch changes nothing: read the error, fix and send again.
-- Select only the columns you need and filter with WHERE (results show 200 rows; long cells are cut, except a single row which is shown whole).
+- Select only the columns you need and filter with WHERE (results show 200 rows; long cells are cut, except a single row which is shown whole — a document's markdown excepted: read_document).
 - An INSERT's new id: use (SELECT max(id) FROM table) in the next statements of the same call, or read "Kept: inserted … id N" in the result.
 - JSON lists are text: '["France","Italy"]'. Booleans are 0 / 1. Names in fields are exact (look them up in model_column / measure: case and spaces matter).
 - describe_tables gives the columns of tables you have not seen yet. undo puts back your last change.`;

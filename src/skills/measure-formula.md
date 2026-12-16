@@ -5,7 +5,7 @@ User asks: "donne la formule DAX de la mesure X", "comment est calculée X ?", "
 ## Flow (stop at the first step that gives the formula)
 1. `sql`: `SELECT dataset_id, table_name, name, expression FROM measure WHERE name LIKE '%…%'` (the model itself), then `run_dax` on the DOCUMENTATION models' tables. Never say a formula "is not readable with my rights" before this call: the model often exposes only names, and the formula is in the DOCUMENTATION model.
 2. If it found nothing: search the exact name (spelling, accents, `%`, spaces) with LIKE in `measure`, then read it again.
-3. Still nothing: read the documents (`resource`: the ones whose name or markdown relates to the model or the measure, whole).
+3. Still nothing: read the documents (`search_documents` with the measure's and the model's names, then `read_document` on the parts found).
 4. Whatever the source, answer with:
    - the exact DAX, complete, in a code block (never shortened, never rewritten);
    - the source in one short phrase ("modèle", "doc DOCUMENTATION …", "document");

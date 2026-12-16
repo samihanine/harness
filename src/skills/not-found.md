@@ -5,7 +5,7 @@ Applies to every question, before an answer like "je n'ai pas trouvé", "je ne p
 ## Checklist (in this order, all of it)
 1. The model's names: `sql` (LIKE on model_column / measure) (the exact word, a synonym, a value).
 2. The formula or the data: `measure.expression` (sql) (model, then every DOCUMENTATION model), `run_dax` on the right tables.
-3. The documents of the library (`resource`): every one that can relate by its name and description, its markdown read whole.
+3. The documents of the library: `search_documents` with several words (synonyms, the other language), then `read_document` on the parts that relate.
 4. The other models and reports of the chat.
 
 ## Then

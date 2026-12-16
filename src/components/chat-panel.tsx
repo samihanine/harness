@@ -261,6 +261,8 @@ const TOOL_NAMES: Record<string, string> = {
   load_dax: "Loaded model data",
   load_file: "Loaded a file",
   sql: "SQL query",
+  search_documents: "Searched the documents",
+  read_document: "Read a document",
   create_step: "Saved a step",
   set_block: "Updated the analysis",
   remove_block: "Removed a block",

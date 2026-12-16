@@ -27,7 +27,7 @@ import { closeBrowser, warmReport } from "./capture/browser";
 import { hasApp, staticFile } from "./static";
 import { withSession } from "./session";
 import { asUser, currentUserId, row, rows, run } from "./db";
-import { deleteRow, exportAll, insertRow, readTable, updateRow } from "./routes/db";
+import { deleteRow, exportAll, exportTable, insertRow, readTable, updateRow } from "./routes/db";
 import { TABLES } from "./db/sql";
 import { addDataset, refreshDataset } from "./library/datasets";
 import { addReport, readReport } from "./library/reports";
@@ -194,6 +194,11 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
   // The database: the Library's grid (each table as the user may see it), edited as the AI does (server/routes/db.ts).
   if (p === "/api/library/export" && m === "GET") return new Response(JSON.stringify(exportAll(), null, 2), { headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="assistant-export.json"` } });
   if (p === "/api/db" && m === "GET") return json(Object.keys(TABLES).filter((t) => t !== "user"));
+  const exported = p.match(/^\/api\/db\/(\w+)\/export\.(json|csv)$/);
+  if (exported && m === "GET") {
+    const f = exportTable(exported[1], exported[2] as "json" | "csv");
+    return new Response(f.body, { headers: { "Content-Type": f.type, "Content-Disposition": `attachment; filename="${exported[1]}.${exported[2]}"` } });
+  }
   const grid = p.match(/^\/api\/db\/(\w+)(?:\/(\d+))?$/);
   if (grid) {
     const [, table, id] = grid;

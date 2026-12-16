@@ -22,6 +22,7 @@ import { screenAgent, type TurnInfo } from "./screens";
 import { warmReport } from "../capture/browser";
 import { currentUserId, row, rows, run } from "../db";
 import { reportRef } from "../library/reports";
+import { overview } from "../library/passages";
 import { syncView } from "../trainer/view";
 import { FIRST_QUESTION_REMINDER, NOT_ASKED_YET } from "@/prompts/common";
 import type { MessengerCapabilities } from "@shared/messenger";
@@ -31,9 +32,8 @@ const conversations = new Map<string, Conversation>();
 
 /** Past this many input tokens a conversation starts again from its transcript (calls stay fast). */
 const RESTART_TOKENS = 350_000;
-const RESULT_CHARS = 100_000;
-/** A SELECT of one row (a document read whole) may be longer. */
-const ONE_ROW_CHARS = 400_000;
+/** A tool's result at most: documents are read by parts and searched (search_documents, read_document), never whole. */
+const RESULT_CHARS = 30_000;
 
 /** Browser actions waiting for their result (POST /api/chat/tool-result). */
 const waiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
@@ -104,18 +104,11 @@ function keepMessages(conversationId: string, items: ChatItem[]) {
   items.forEach((m, i) => run("INSERT INTO message (conversation_id, position, role, text, data) VALUES (?, ?, ?, ?, ?)", conversationId, at + i, m.kind, m.text, JSON.stringify(m)));
 }
 
-/** The documents chosen in the chat, given whole (up to 150,000 characters; the rest by name). */
+/** The documents chosen in the chat: their names, sizes and sections (their text is read with search_documents / read_document). */
 function resourcesText(ids: number[], userId: number) {
   if (!ids.length) return "";
-  const list = rows<{ id: number; name: string; description: string | null; markdown: string | null; error: string | null }>(`SELECT id, name, description, markdown, error FROM resource WHERE id IN (${ids.map(() => "?").join(", ")}) AND (public = 1 OR owner_id = ?)`, ...ids, userId);
-  let budget = 150_000;
-  const parts = list.map((r) => {
-    const md = r.markdown ?? "";
-    if (!md || md.length > budget) return `## Document ${r.id} "${r.name}"${r.description ? ` — ${r.description}` : ""}\n${r.error ? `(not readable: ${r.error})` : `(${md.length} characters: read it with SELECT markdown FROM resource WHERE id = ${r.id})`}`;
-    budget -= md.length;
-    return `## Document ${r.id} "${r.name}"${r.description ? ` — ${r.description}` : ""}\n${md}`;
-  });
-  return `The documents the user chose for this conversation:\n\n${parts.join("\n\n")}`;
+  const lines = overview(userId, ids);
+  return lines.length ? `The documents the user chose for this conversation (look in them first: search_documents with their ids, read_document for a part):\n${lines.join("\n")}` : "";
 }
 
 const label = (kind: string, id: number) => {
@@ -138,7 +131,7 @@ function reminder(t: TurnInfo, tools: Tool[], tables: string[], ctx: ToolContext
   const insp = t.scope.inspirations ?? [];
   if (insp.length) lines.push(`Read only (inspiration): ${insp.map((i) => label(i.kind, i.id)).join(", ")}.`);
   const count = row<{ n: number }>("SELECT count(*) AS n FROM resource WHERE public = 1 OR owner_id = ?", t.userId)!.n;
-  if (count) lines.push(`Documents: ${count} in resource (SELECT id, name, description FROM resource; read the relevant ones' markdown whole).`);
+  if (count) lines.push(`Documents: ${count} in resource (SELECT id, name, description FROM resource to list them; search_documents by keywords, read_document by part — never SELECT their markdown).`);
   lines.push(`Tools: ${tools.map((x) => x.name).join(", ")}.`);
   lines.push(`Tables: ${tables.join(", ")} (describe_tables for the others).`);
   return lines.join("\n");
@@ -273,7 +266,7 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
       output = describeError(e);
       isError = true;
     }
-    const text = cut(asText(output), name === "sql" && /^(#\d+ )?1 row:/m.test(asText(output)) ? ONE_ROW_CHARS : RESULT_CHARS);
+    const text = cut(asText(output));
     const images = typeof output === "string" ? [] : (output.images ?? []);
     say({ type: "tool", id, name, args: rawArgs, status: isError ? "error" : "done", result: text.slice(0, 4000), images: images.length, ms: Date.now() - started });
     return { output: typeof output === "string" ? text : { text, images }, isError };
