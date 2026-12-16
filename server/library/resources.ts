@@ -1,9 +1,11 @@
 /**
- * Resources: SharePoint / OneDrive documents given by their link (Graph `/shares`), read as markdown and kept whole in
- * `resource.markdown` (the AI reads them in SQL). A folder's link adds each of its files (direct children; pages of a
- * site are not documents). "Refresh" reads them again when they changed.
+ * Resources: SharePoint / OneDrive documents given by their link (Graph `/shares`), or Confluence pages (type
+ * `confluence`, the page id in `item_id`, its title as name), read as markdown and kept whole in `resource.markdown`.
+ * A folder's link adds each of its files (direct children; pages of a site are not documents). "Refresh" reads them
+ * again when they changed.
  */
 import { graph, request } from "../ms/api";
+import { confluenceVersion, isConfluenceLink, readConfluencePage } from "./confluence";
 import { currentUserId, row, rows, run, sqlite } from "../db";
 import { READABLE, toMarkdown } from "./markdown";
 
@@ -43,6 +45,7 @@ const typeOf = (name: string) => name.split(".").pop()?.toLowerCase() ?? null;
 
 /** Adds a document, or each file of a folder: returns the new rows' ids. */
 export async function addResource(url: string, o: { description?: string; public?: boolean } = {}): Promise<number[]> {
+  if (await isConfluenceLink(url)) return [await addConfluencePage(url, o)];
   const item = await itemOf(url);
   const insert = (i: DriveItem, folder?: string) =>
     sqlite
@@ -81,8 +84,28 @@ export async function addResource(url: string, o: { description?: string; public
   return ids;
 }
 
+/** A Confluence page as a document: read at once (an unreadable page is refused, nothing is added). */
+async function addConfluencePage(url: string, o: { description?: string; public?: boolean }) {
+  const page = await readConfluencePage(url);
+  const known = row<{ id: number }>("SELECT id FROM resource WHERE type = 'confluence' AND item_id = ? AND (public = 1 OR owner_id = ?)", page.id, currentUserId());
+  if (known) return known.id;
+  return sqlite
+    .query<{ id: number }, any[]>("INSERT INTO resource (name, type, description, url, item_id, markdown, characters, modified_at, last_refresh, owner_id, public) VALUES (?, 'confluence', ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?) RETURNING id")
+    .get(page.title, o.description ?? null, page.webUrl, page.id, page.markdown, page.markdown.length, page.when ?? String(page.version), currentUserId(), o.public === false ? 0 : 1)!.id;
+}
+
 /** Reads a resource again when its file changed (or always with `force`). */
 export async function refreshResource(id: number, force = false) {
+  const c = row<{ type: string | null; item_id: string | null; url: string; modified_at: string | null }>("SELECT type, item_id, url, modified_at FROM resource WHERE id = ?", id);
+  if (c?.type === "confluence") {
+    try {
+      if (!force && c.item_id && (await confluenceVersion(c.item_id)).when === c.modified_at) return run("UPDATE resource SET last_refresh = CURRENT_TIMESTAMP WHERE id = ?", id);
+      const page = await readConfluencePage(c.url, c.item_id ?? undefined);
+      return run("UPDATE resource SET name = ?, markdown = ?, characters = ?, modified_at = ?, last_refresh = CURRENT_TIMESTAMP, error = NULL WHERE id = ?", page.title, page.markdown, page.markdown.length, page.when ?? String(page.version), id);
+    } catch (e) {
+      return run("UPDATE resource SET error = ?, last_refresh = CURRENT_TIMESTAMP WHERE id = ?", e instanceof Error ? e.message : String(e), id);
+    }
+  }
   const r = row<{ drive_id: string | null; item_id: string | null; url: string; modified_at: string | null; markdown: string | null }>("SELECT drive_id, item_id, url, modified_at, markdown FROM resource WHERE id = ?", id);
   if (!r) throw new Error(`No resource ${id}`);
   const item = r.drive_id && r.item_id ? await graph<DriveItem>(`/drives/${r.drive_id}/items/${r.item_id}`).catch(() => itemOf(r.url)) : await itemOf(r.url);

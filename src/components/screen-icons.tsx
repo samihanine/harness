@@ -37,6 +37,16 @@ export function ScreenIcon({ screen, className = "size-[26px]" }: { screen: Scre
         </svg>
       );
     case "scientist":
+      // A flask whose liquid is a small rising chart: analyses, not a spreadsheet (Excel has its own icon).
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden>
+          <path d="M9 2.8h6M10 3v5.6L4.6 18.2A2 2 0 0 0 6.4 21h11.2a2 2 0 0 0 1.8-2.8L14 8.6V3" fill="#EDE9FE" stroke="#6D28D9" strokeWidth="1.6" strokeLinejoin="round" />
+          <path d="M6.2 17.6 8.6 13.4h6.8l2.4 4.2a1 1 0 0 1-.9 1.4H7.1a1 1 0 0 1-.9-1.4Z" fill="#8B5CF6" className="origin-bottom transition-transform duration-300 group-hover:scale-y-110" />
+          <path d="M8.4 17.2l2.2-2 1.8 1.2 3-2.6" stroke="#fff" strokeWidth="1.3" fill="none" strokeLinecap="round" strokeLinejoin="round" className="transition-opacity duration-300 group-hover:opacity-60" />
+          <circle cx="13.6" cy="5.6" r="0.9" fill="#A78BFA" className="transition-transform duration-500 group-hover:-translate-y-1" />
+        </svg>
+      );
+    case "excel":
       return (
         <svg viewBox="0 0 24 24" className={className} aria-hidden>
           <rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#107C41" />

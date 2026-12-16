@@ -5,12 +5,21 @@ import { presentationDeck } from "../presenter/deck";
 import { deckPptx } from "../slides/render";
 import { row } from "../db";
 
-export type AttachmentRequest = { kind: "report" | "presentation" | "analysis"; id: number };
+import { readFile } from "node:fs/promises";
+import { workbookFile } from "../workbook/engine";
+
+export type AttachmentRequest = { kind: "report" | "presentation" | "analysis" | "workbook"; id: number };
 export type AttachmentData = { name: string; data: Uint8Array; type: string };
 
 const safe = (s: string) => s.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120);
 
 export async function attachmentData(request: AttachmentRequest): Promise<AttachmentData> {
+  if (request.kind === "workbook") {
+    // The Excel file as changed (the sent file with the assistant's changes).
+    const w = row<{ name: string }>("SELECT name FROM workbook WHERE id = ?", request.id);
+    if (!w) throw new Error("Workbook not found.");
+    return { name: `${safe(w.name)}.xlsx`, data: new Uint8Array(await readFile(workbookFile(request.id))), type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
+  }
   if (request.kind === "analysis") {
     const a = row<{ title: string }>("SELECT title FROM analysis WHERE id = ?", request.id);
     if (!a) throw new Error("Analysis not found.");

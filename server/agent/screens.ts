@@ -18,6 +18,8 @@ import { getTableData, importFile } from "@/tools/analysis/analysis";
 import { TEAMS_TOOLS, sendGif, sendReportPicture } from "@/tools/teams/teams";
 import { attachDocument, importMessageFile } from "@/tools/teams/documents";
 import { FOLDER_TOOLS } from "@/tools/folder/report-files";
+import { EXCEL_TOOLS, createWorkbookTool } from "@/tools/excel/excel";
+import { EXCEL } from "@/prompts/excel";
 import { TRAINER } from "@/prompts/trainer";
 import { BUILDER } from "@/prompts/builder";
 import { SCIENTIST } from "@/prompts/scientist";
@@ -67,6 +69,13 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
     tools: () => [...read, undo, getTableData, importFile],
     writable: (t) => [...own(t, "analysis"), conversation(t)],
   },
+  excel: {
+    system: () => EXCEL,
+    tables: ["workbook", "resource"],
+    // The workbook is its file (the Excel tools); documents and models are read to fill it.
+    tools: (t) => [sql, describeTables, searchDocuments, readDocument, runDax, ...EXCEL_TOOLS, ...(t.item ? [] : [createWorkbookTool])],
+    writable: (t) => [...own(t, "workbook"), conversation(t)],
+  },
   presenter: {
     system: () => PRESENTER,
     tables: [...SLIDE_TABLES, "report", "page", "visual", "visual_field", "filter", ...MODEL_TABLES, "analysis", "analysis_table", "resource"],
@@ -86,7 +95,7 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
       return [
         sql, describeTables, searchDocuments, readDocument, ...(caps.dax ? [runDax, getVisualData] : []), ...TEAMS_TOOLS.filter((x) => x !== sendGif || caps.gif),
         ...(documents ? [importMessageFile, attachDocument, undo] : []),
-        ...(caps.excel ? [getTableData] : []), ...(caps.powerpoint ? [getSlideScreenshot, readPowerPoint] : []),
+        ...(caps.excel ? [getTableData, ...EXCEL_TOOLS] : []), ...(caps.powerpoint ? [getSlideScreenshot, readPowerPoint] : []),
         ...(caps.powerbi ? [createReport, sendReportPicture, ...FOLDER_TOOLS] : []), ...(!caps.powerbi || caps.powerpoint ? [getPageScreenshot] : []),
       ];
     },

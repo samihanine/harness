@@ -551,6 +551,26 @@ export const layout_element = sqliteTable(
   (t) => [index("layout_element_layout").on(t.layout_id), check("layout_element_type", oneOf("type", ["text", "shape", "image", "powerbi", "view", "table", "items"]))],
 );
 
+/* ------------------------------------ Workbooks (Excel screen) ------------------------------------ */
+
+/**
+ * An Excel workbook the user uploaded (or the assistant made), changed freely by the assistant (data, structure,
+ * formats): the file itself is kept on the server (.local/workbooks/<id>/), with its earlier versions for undo.
+ */
+export const workbook = sqliteTable("workbook", {
+  id: id(),
+  name: text("name").notNull(),
+  description: text("description"),
+  /** Its sheets' names, in order (JSON), as of the last change. */
+  sheets: text("sheets"),
+  size: integer("size"),
+  /** Each change makes a new version (the screen shows it again; undo goes back one). */
+  version: integer("version").notNull().default(0),
+  owner_id: owner(),
+  created_at: created(),
+  updated_at: updated(),
+});
+
 /* ------------------------------------ Analyses (XLSX) ------------------------------------ */
 
 export const analysis = sqliteTable("analysis", {

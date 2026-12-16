@@ -21,9 +21,9 @@ import { cn } from "@/lib/utils";
 type Chat = ReturnType<typeof useChat>;
 type Assistant = Extract<ChatItem, { kind: "assistant" }>;
 
-const LABELS: Record<ScreenId, string> = { trainer: "Trainer", builder: "Builder", scientist: "Data Scientist", presenter: "Presenter", teams: "Messager" };
+const LABELS: Record<ScreenId, string> = { trainer: "Trainer", builder: "Builder", scientist: "Data Scientist", excel: "Excel", presenter: "Presenter", teams: "Messager" };
 
-/** The documents (SharePoint resources of the library) given whole to the assistant: chosen per screen, several allowed. */
+/** The documents (SharePoint and Confluence documents of the library) given whole to the assistant: chosen per screen, several allowed. */
 export function ResourcesMenu({ screen, chosen: given, onChange }: { screen: string; chosen?: number[]; onChange?: (ids: number[]) => void }) {
   const [local, setLocal] = useChosenResources(screen);
   const chosen = given ?? local;
@@ -45,7 +45,7 @@ export function ResourcesMenu({ screen, chosen: given, onChange }: { screen: str
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-[70vh] w-80 overflow-y-auto">
-        <div className="px-2 py-1.5 text-[12px] text-muted-foreground">Documents of the library (SharePoint) given whole to the assistant at the start of a conversation. It finds the others by itself.</div>
+        <div className="px-2 py-1.5 text-[12px] text-muted-foreground">Documents of the library (SharePoint, Confluence) given whole to the assistant at the start of a conversation. It finds the others by itself.</div>
         <div className="px-2 pb-1.5"><input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.stopPropagation()} placeholder="Search" className="input h-8 w-full text-[13px]" /></div>
         {shown.map((r) => {
           const on = ids.includes(r.id);
@@ -57,13 +57,13 @@ export function ResourcesMenu({ screen, chosen: given, onChange }: { screen: str
                 {r.description && <span className="block truncate text-[11px] text-muted-foreground">{r.description}</span>}
               </span>
               {r.error && <span className="text-[11px] text-destructive" title={r.error}>!</span>}
-              <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Open in SharePoint" className="text-muted-foreground hover:text-foreground">
+              <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Open it" className="text-muted-foreground hover:text-foreground">
                 <ExternalLinkIcon className="size-3.5" />
               </a>
             </DropdownMenuItem>
           );
         })}
-        {!all.length && <div className="px-2 py-1.5 text-[13px] text-muted-foreground">No document yet: add SharePoint links in the Library.</div>}
+        {!all.length && <div className="px-2 py-1.5 text-[13px] text-muted-foreground">No document yet: add SharePoint or Confluence links in the Library.</div>}
         {ids.length > 0 && (
           <>
             <DropdownMenuSeparator />

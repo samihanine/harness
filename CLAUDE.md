@@ -6,9 +6,10 @@ rows of one SQLite database; the assistants read and change it with SQL; the rea
 Every screen is a `Workspace` (`src/components/workspace.tsx`): the assistant on the left (foldable, resizable; its
 header chooses the documents, the conversation, its feedback), the screen's title and item (renamable), its tabs as
 pills, its content. Screens: Trainer (Report / Structure / Semantic model), Builder (a .Report folder: Report /
-Files / Semantic model / References, view or edit), Data Scientist (one tab per table / Sources / DAX), Presenter
+Files / Semantic model / References, view or edit), Data Scientist (one tab per table / Sources / DAX), Excel (an
+uploaded workbook, one tab per sheet), Presenter
 (Content / Layouts / Preview, a Present button), Messager (Teams assistants), Library (every table in a grid), Settings (General / AI /
-Power BI). Code layout: `docs/structure.md`.
+Power BI / Confluence). Code layout: `docs/structure.md`.
 Run with `bun dev` (app on :3300, API on :3301), check with `bun run typecheck` and `bun run test`;
 `bun run build && bun run start` serves the built app and the API on one port; `bun run export:server` makes one
 executable (the app, the headless browser's scripts and the template's pictures embedded).
@@ -16,8 +17,8 @@ executable (the app, the headless browser's scripts and the template's pictures 
 ## Architecture
 
 - **The server holds the secrets and calls the services**: Microsoft (Power BI, Fabric, Graph — SharePoint and
-  OneDrive included — one device-code sign-in per user with the Microsoft Office public client, no app registration)
-  and the AI. The browser only gets a Power BI token for its embeds. Two external dependencies: Microsoft and the AI
+  OneDrive included — one device-code sign-in per user with the Microsoft Office public client, no app registration),
+  the AI, and Confluence when set up (Settings › Confluence or `CONFLUENCE_*` in .env; a Confluence link fails without). The browser only gets a Power BI token for its embeds. Two external dependencies: Microsoft and the AI
   provider. The server listens on 127.0.0.1 and refuses other origins.
 - **Database** (`server/db/`): bun:sqlite + drizzle (`schema.ts`; `bun run db:generate` writes the migration, embedded
   and run at start). Several users: a session cookie is bound to a user when they sign in to Microsoft (their refresh
@@ -52,9 +53,10 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - Library (`src/routes/library.tsx`, `server/library/`): models and reports are added by their Power BI link and read
   into rows (a model's tables, columns, measures, relationships; a report's pages, visuals, fields, properties,
   filters, bookmarks); "Refresh" reads them again. Removing a report, a model or a slide removes everything under it (pages, visuals, slides' views…); only a model a report uses cannot be removed. Embed-only reports (`kind: library`, `detail: embed` when the definition cannot be read: pages, visuals, fields, filters and slicer selections from the embed) are distinguished from Builder
-  reports (`kind: pbix`, folders). Resources are SharePoint / OneDrive documents by link,
-  converted to markdown (`server/library/markdown.ts`), one document = one row; a folder's link adds its
-  direct children (no .aspx pages); descriptions are written by people. The AI reads documents a bounded piece at a
+  reports (`kind: pbix`, folders). Resources are SharePoint / OneDrive documents or Confluence pages
+  (`server/library/confluence.ts`: `/wiki/x/<code>` short links, `/pages/<id>`, `viewpage.action?pageId=`, `/display/…`;
+  the page title as name) by link, converted to markdown (`server/library/markdown.ts`), one document = one row; a
+  folder's link adds its direct children (no .aspx pages); several links at once, separated by commas (a progress bar); descriptions are written by people. The AI reads documents a bounded piece at a
   time (`server/library/passages.ts`): `search_documents` (keywords → best passages, 8 000 characters at most) and
   `read_document` (parts of ~6 000 characters, outline first), never their markdown through SQL; the ones chosen in the
   chat header (or a messenger's) are announced with their sections. A tool result is cut at 30 000 characters. JSON
@@ -76,6 +78,14 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - Data Scientist: an analysis has sources (models, or uploaded files as `raw_<id>` tables), tables (group / value
   columns, filters, sort, totals) and conditional formats; each table is computed (DAX for a model, SQL for a file) and
   shown like a Power BI table. "Download Excel" writes a workbook whose CUBE formulas are connected to the models.
+- Excel (`server/workbook/engine.ts`, `src/tools/excel/`): a workbook row (`workbook`) and its file in
+  `.local/workbooks/<id>/` (with its earlier versions for `undo_excel`), uploaded on the screen or attached in the chat
+  (`create_workbook`). The AI changes it freely with ExcelJS: `excel_outline` → `read_excel` (ranges, styles, find) →
+  `edit_excel` (a list of operations, all or none: values and formulas, fill, sort, rows / columns / sheets with formulas
+  following, merges, freeze, filters, validations, styles, widths, conditional formats). Formulas stay formulas (Excel
+  computes them on opening: `fullCalcOnLoad`); the screen shows each sheet's first 300 rows × 40 columns as formatted. A
+  Teams assistant with Excel edits a sent .xlsx the same way (`import_message_file` with `edit`, `attach_document`
+  kind workbook). Check: `workbook.test.ts`.
 - Presenter: the look apart from the content (`shared/slides.ts`). Layouts are rows (public, or made for a presentation:
   `presentation_id`, shown first; favorites); content is markdown per slide, edited in Content as one text (`---` between
   slides, `PUT /api/presentations/<id>/text`) (`# Title`, body, `![](…)`, `**value** label` items); several Power BI views per slide

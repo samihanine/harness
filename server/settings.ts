@@ -1,7 +1,7 @@
 /**
  * The settings, kept by the server: the .env file (and the environment) gives the defaults, the changes
  * made in Settings are saved in .local/settings.json (readable by the user only) and win over them; a
- * reset forgets the changes of a part, back to the .env values. Secrets (AI keys) stay
+ * reset forgets the changes of a part, back to the .env values. Secrets (AI keys, Confluence token) stay
  * here and are never sent to the browser, which sees `publicSettings()` only.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -44,6 +44,8 @@ export type Settings = {
     claudeCode: { baseUrl: string; headers: string; keyHelper: string; key: string };
   };
   powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number };
+  /** Confluence Cloud (email + API token) or Data Center (a personal access token, no email). */
+  confluence: { url: string; email: string; key: string };
 };
 
 const env = process.env;
@@ -62,6 +64,7 @@ const defaults = (): Settings => ({
     claudeCode: { baseUrl: env.ANTHROPIC_BASE_URL && !/api\.anthropic\.com/.test(env.ANTHROPIC_BASE_URL) ? env.ANTHROPIC_BASE_URL : "", headers: env.ANTHROPIC_CUSTOM_HEADERS ?? "", keyHelper: env.OKTA_SCRIPT ?? "", key: "" },
   },
   powerbi: { maxRows: num(env.HUB_DAX_MAX_ROWS, 2000), timeoutMs: num(env.HUB_DAX_TIMEOUT_MS, 20_000), concurrency: num(env.HUB_DAX_CONCURRENCY, 2), cacheMs: num(env.HUB_DAX_CACHE_MS, 60_000) },
+  confluence: { url: env.CONFLUENCE_API_URL ?? "", email: env.CONFLUENCE_EMAIL ?? "", key: env.CONFLUENCE_API_KEY ?? "" },
 });
 
 /** Settings a .env value gives (shown in Settings: "from .env"). */
@@ -80,6 +83,9 @@ const ENV_KEYS: Record<string, string[]> = {
   "ai.claudeCode.baseUrl": ["ANTHROPIC_BASE_URL"],
   "ai.claudeCode.keyHelper": ["OKTA_SCRIPT"],
   "powerbi.maxRows": ["HUB_DAX_MAX_ROWS"],
+  "confluence.url": ["CONFLUENCE_API_URL"],
+  "confluence.email": ["CONFLUENCE_EMAIL"],
+  "confluence.key": ["CONFLUENCE_API_KEY"],
 };
 
 /** Only the changes made in Settings (merged over the defaults at each start). */
@@ -139,6 +145,7 @@ export async function publicSettings(): Promise<PublicSettings> {
       claudeCode: { baseUrl: s.ai.claudeCode.baseUrl, headers: s.ai.claudeCode.headers, keyHelper: s.ai.claudeCode.keyHelper, keySet: !!s.ai.claudeCode.key },
     },
     powerbi: s.powerbi,
+    confluence: { url: s.confluence.url, email: s.confluence.email, keySet: !!s.confluence.key },
     env: Object.entries(ENV_KEYS).filter(([, keys]) => keys.some((k) => env[k])).map(([path]) => path),
   };
 }
@@ -152,13 +159,14 @@ export async function updateSettings(patch: SettingsPatch) {
     general: patch.general,
     ai: { ...ai, ...(anthropicKey ? { anthropicKey } : {}), maia: filled(maia), ...(maiaWeb?.env?.trim() ? { maiaWeb: { env: maiaWeb.env.trim() } } : {}), claudeCode: filled(claudeCode) },
     powerbi: patch.powerbi,
+    confluence: filled(patch.confluence),
   });
   await save();
   return publicSettings();
 }
 
-/** Forgets the changes of a part of the settings (general, ai, powerbi): back to the .env values. */
-export async function resetSettings(part: "general" | "ai" | "powerbi") {
+/** Forgets the changes of a part of the settings (general, ai, powerbi, confluence): back to the .env values. */
+export async function resetSettings(part: "general" | "ai" | "powerbi" | "confluence") {
   await settings();
   delete saved![part];
   await save();

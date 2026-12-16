@@ -32,6 +32,7 @@ import { TABLES } from "./db/sql";
 import { addDataset, refreshDataset } from "./library/datasets";
 import { addReport, readReport } from "./library/reports";
 import { addResource, refreshResource } from "./library/resources";
+import { testConfluence } from "./library/confluence";
 import { convertOldReports, folderFiles, folderReport, folderReportPbix, insertFolderReport, newReportFiles, previewErrors, previewing, previewReport, pulledFiles, serverReportFromPbix, writeFolder } from "./folders/report";
 import { serverStore, type FileContent } from "./folders/store";
 import { isLegacy, legacyToPbir } from "./pbi/legacy";
@@ -44,6 +45,9 @@ import { importFile } from "./analysis/sources";
 import "./elements/presentation";
 import "./elements/analysis";
 import "./elements/library";
+import "./elements/workbook";
+import { createWorkbook, loadBook, sheetView, workbookFile } from "./workbook/engine";
+import { readFile } from "node:fs/promises";
 import "./trainer/view";
 
 /** Production: the built app is served too (always in the executable, which embeds it). */
@@ -116,7 +120,7 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
   // Settings (the server's, shared by its users)
   if (p === "/api/settings" && m === "GET") return json({ ...(await publicSettings()), models: modelsOf((await settings()).ai.provider) });
   if (p === "/api/settings/reset" && m === "POST") {
-    const s = await resetSettings(((await req.json()) as { part: "general" | "ai" | "powerbi" }).part);
+    const s = await resetSettings(((await req.json()) as { part: "general" | "ai" | "powerbi" | "confluence" }).part);
     return json({ ...s, models: modelsOf((await settings()).ai.provider) });
   }
   if (p === "/api/settings/test-ai" && m === "POST") {
@@ -132,6 +136,7 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
     const text = r.message.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("");
     return json({ ok: true, text: `${s.ai.provider} answered "${text.trim().slice(0, 40)}" with ${s.ai.model} (${Date.now() - t} ms).` });
   }
+  if (p === "/api/settings/test-confluence" && m === "POST") return json({ ok: true, text: await testConfluence() });
   if (p === "/api/settings" && m === "PUT") {
     const s = await updateSettings((await req.json()) as SettingsPatch);
     return json({ ...s, models: modelsOf((await settings()).ai.provider) });
@@ -193,6 +198,27 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
     const { ref: f, data } = await readStoredFile(id);
     const inline = f.type.startsWith("image/") || url.searchParams.has("inline");
     return new Response(data as unknown as BodyInit, { headers: { "Content-Type": f.type, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(f.name)}`, "Cache-Control": "private, max-age=86400" } });
+  }
+  // Excel screen: a workbook uploaded (or empty), its file, its sheets as the screen draws them.
+  if (p === "/api/workbooks" && m === "POST") {
+    if ((req.headers.get("content-type") ?? "").includes("multipart/form-data")) {
+      const file = (await req.formData()).get("file");
+      if (!(file instanceof Blob)) return fail("No file", 400);
+      if (file.size > 50 * 1024 * 1024) return fail("Workbook larger than 50 MB", 413);
+      const name = (file as File).name ?? "Workbook";
+      if (!/\.(xlsx|xlsm)$/i.test(name)) return fail("An Excel workbook (.xlsx, .xlsm) is expected.", 400);
+      return json({ id: await createWorkbook(name, userId, new Uint8Array(await file.arrayBuffer())) });
+    }
+    const b = (await req.json()) as { name?: string };
+    return json({ id: await createWorkbook(b.name?.trim() || "New workbook", userId) });
+  }
+  const book = p.match(/^\/api\/workbooks\/(\d+)\/(file|view)$/);
+  if (book && m === "GET") {
+    const id = Number(book[1]);
+    const w = row<{ name: string; owner_id: number }>("SELECT name, owner_id FROM workbook WHERE id = ?", id);
+    if (!w || w.owner_id !== userId) return fail("No such workbook", 404);
+    if (book[2] === "file") return download(new Uint8Array(await readFile(workbookFile(id))), XLSX, `${safe(w.name)}.xlsx`);
+    return json(sheetView(await loadBook(id), url.searchParams.get("sheet") ?? undefined));
   }
   // The database: the Library's grid (each table as the user may see it), edited as the AI does (server/routes/db.ts).
   if (p === "/api/library/export" && m === "GET") return new Response(JSON.stringify(exportAll(), null, 2), { headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="assistant-export.json"` } });

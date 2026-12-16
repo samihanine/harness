@@ -8,10 +8,10 @@ export type ReportAccess = "view" | "edit";
 export type ReportRef = Ref & { name: string; datasetId?: string; datasetGroupId?: string; access?: ReportAccess; webUrl?: string };
 export type DatasetRef = Ref & { name: string; access?: "view" | "edit" };
 
-export type ScreenId = "trainer" | "builder" | "scientist" | "presenter" | "teams";
+export type ScreenId = "trainer" | "builder" | "scientist" | "excel" | "presenter" | "teams";
 
 /** An element of the database a screen works on (src/prompts/tables.ts says what each is). */
-export type ItemKind = "report" | "dataset" | "presentation" | "analysis" | "messenger" | "layout" | "resource";
+export type ItemKind = "report" | "dataset" | "presentation" | "analysis" | "messenger" | "layout" | "resource" | "workbook";
 export type ItemRef = { kind: ItemKind; id: number };
 
 /** A file sent to the server (image for the AI, Excel / CSV for the Data Scientist, PowerPoint for the Presenter). */
@@ -81,6 +81,8 @@ export type PublicSettings = {
     claudeCode: { baseUrl: string; headers: string; keyHelper: string; keySet: boolean };
   };
   powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number };
+  /** Confluence (pages as documents): its address and email; whether the API token is set. */
+  confluence: { url: string; email: string; keySet: boolean };
   /** Settings given by the .env file (the values a reset goes back to). */
   env: string[];
 };
@@ -96,8 +98,9 @@ export type SettingsPatch = {
     claudeCode?: Partial<{ baseUrl: string; headers: string; keyHelper: string; key: string }>;
   };
   powerbi?: Partial<PublicSettings["powerbi"]>;
+  confluence?: Partial<{ url: string; email: string; key: string }>;
 };
 
-export const SCREENS: ScreenId[] = ["trainer", "builder", "scientist", "presenter", "teams"];
+export const SCREENS: ScreenId[] = ["trainer", "builder", "scientist", "excel", "presenter", "teams"];
 
 

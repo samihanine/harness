@@ -14,7 +14,7 @@ server/                 the Bun server (API, AI, Microsoft, SharePoint)
   folders/              Builder reports as folders of PBIR files: store.ts (the user's folder through the screen, or
                         the server's; snapshots), outline.ts (outline, patches, checks), report.ts (preview, .pbix, pull)
   library/              add and refresh by link: datasets (model as rows), reports (PBIR as rows), resources
-                        (SharePoint documents as markdown: markdown.ts)
+                        (SharePoint documents as markdown: markdown.ts; Confluence pages: confluence.ts)
   ms/                   device-code sign-in (auth.ts, tokens per user), Power BI / Fabric / Graph REST (api.ts)
   pbi/                  DAX with limits, model reading, definitions (TMDL, PBIR, PBIR-Legacy as PBIR: legacy.ts),
                         PBIR ⇄ rows (rows.ts), .pbix (pbix.ts), visual specs, layout, catalog, resolve
@@ -24,6 +24,7 @@ server/                 the Bun server (API, AI, Microsoft, SharePoint)
   analysis/             the Data Scientist: sources (models, files as raw_<id> tables), compute.ts (DAX / SQL),
                         xlsx.ts (the workbook with CUBE formulas connected to Power BI)
   presenter/deck.ts     a presentation's rows as markdown and templates
+  workbook/engine.ts    the Excel screen: an uploaded workbook read and changed with ExcelJS (operations, versions)
   capture/browser.ts    headless browser: report pictures, embedded structures, PDF pages
   slides/render.ts      presentations: pictures, PDF and native PowerPoint of templates × markdown
   pptx/                 reading an attached .pptx (ooxml.ts) and its pictures through OneDrive (render.ts)
@@ -38,7 +39,7 @@ src/
   tools/                every tool of the AI, one file per tool (run on the server): db/ (sql, describe_tables,
                         undo, create_report), folder/ (the Builder's report files), browser/ (actions on the embedded
                         report), powerbi, presenter,
-                        analysis, teams
+                        analysis, excel (the Excel screen's workbook), teams
   prompts/              every prompt
   skills/               the assistant's use cases (one markdown file each), put in the Teams system prompt
   lib/                  api, db (rows from the server, refreshed after each change), chat (SSE, runs per

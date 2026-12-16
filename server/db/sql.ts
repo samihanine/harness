@@ -14,7 +14,7 @@
 import { Database } from "bun:sqlite";
 import { DB_FILE, rows as mainRows, run as mainRun, sqlite } from "./index";
 
-export type ElementKind = "report" | "dataset" | "presentation" | "analysis" | "layout" | "resource" | "conversation" | "messenger";
+export type ElementKind = "report" | "dataset" | "presentation" | "analysis" | "layout" | "resource" | "conversation" | "messenger" | "workbook";
 export type Row = Record<string, any>;
 export type Change = { table: string; rowid: number; op: "insert" | "update" | "delete"; before?: Row; after?: Row; element?: { kind: ElementKind; id: number | string } };
 /**
@@ -84,6 +84,7 @@ export const TABLES: Record<string, TableAccess> = {
   analysis_column: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
   analysis_filter: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
   analysis_format: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
+  workbook: { visible: "owner_id = $u", element: { kind: "workbook", column: "id" } },
   conversation: { visible: "owner_id = $u", element: { kind: "conversation", column: "id" }, hidden: ["view"] },
   message: { visible: ownConversation, readOnly: true },
   document: { visible: "owner_id = $u", readOnly: true },

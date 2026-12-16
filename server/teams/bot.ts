@@ -408,7 +408,7 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
     const drawn = gifBytes ? await gifBytes : undefined;
     const bytes = drawn instanceof Uint8Array ? drawn : undefined;
     if (drawn instanceof Error) (entry.notes ??= []).push(`GIF "${gif}" could not be made (${drawn.message}): sent without it`);
-    const capability = { report: "powerbi", presentation: "powerpoint", analysis: "excel" } as const;
+    const capability = { report: "powerbi", presentation: "powerpoint", analysis: "excel", workbook: "excel" } as const;
     if (attachments.some((a) => !config.capabilities[capability[a.kind]])) throw new Error("An attachment capability was disabled before sending.");
     if (gif && !config.capabilities.gif) throw new Error("The GIF capability was disabled before sending.");
     if (retrying && pending!.attachments.some((a) => !asked.some((x) => sameAttachment(x, a)))) (entry.notes ??= []).push(`Attached again from the undelivered answer: ${pending!.attachments.map((a) => `${a.kind} ${a.id}`).join(", ")}`);

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as BuilderRouteImport } from './routes/builder'
+import { Route as ExcelRouteImport } from './routes/excel'
 import { Route as LibraryRouteImport } from './routes/library'
 import { Route as PresenterRouteImport } from './routes/presenter'
 import { Route as ScientistRouteImport } from './routes/scientist'
@@ -27,6 +28,11 @@ const IndexRoute = IndexRouteImport.update({
 const BuilderRoute = BuilderRouteImport.update({
   id: '/builder',
   path: '/builder',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExcelRoute = ExcelRouteImport.update({
+  id: '/excel',
+  path: '/excel',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LibraryRoute = LibraryRouteImport.update({
@@ -68,6 +74,7 @@ const IframePowerbiRoute = IframePowerbiRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/builder': typeof BuilderRoute
+  '/excel': typeof ExcelRoute
   '/library': typeof LibraryRoute
   '/presenter': typeof PresenterRoute
   '/scientist': typeof ScientistRoute
@@ -79,6 +86,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/builder': typeof BuilderRoute
+  '/excel': typeof ExcelRoute
   '/library': typeof LibraryRoute
   '/presenter': typeof PresenterRoute
   '/scientist': typeof ScientistRoute
@@ -91,6 +99,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/builder': typeof BuilderRoute
+  '/excel': typeof ExcelRoute
   '/library': typeof LibraryRoute
   '/presenter': typeof PresenterRoute
   '/scientist': typeof ScientistRoute
@@ -104,6 +113,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/builder'
+    | '/excel'
     | '/library'
     | '/presenter'
     | '/scientist'
@@ -115,6 +125,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/builder'
+    | '/excel'
     | '/library'
     | '/presenter'
     | '/scientist'
@@ -126,6 +137,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/builder'
+    | '/excel'
     | '/library'
     | '/presenter'
     | '/scientist'
@@ -138,6 +150,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   BuilderRoute: typeof BuilderRoute
+  ExcelRoute: typeof ExcelRoute
   LibraryRoute: typeof LibraryRoute
   PresenterRoute: typeof PresenterRoute
   ScientistRoute: typeof ScientistRoute
@@ -161,6 +174,13 @@ declare module '@tanstack/react-router' {
       path: '/builder'
       fullPath: '/builder'
       preLoaderRoute: typeof BuilderRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/excel': {
+      id: '/excel'
+      path: '/excel'
+      fullPath: '/excel'
+      preLoaderRoute: typeof ExcelRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/library': {
@@ -218,6 +238,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   BuilderRoute: BuilderRoute,
+  ExcelRoute: ExcelRoute,
   LibraryRoute: LibraryRoute,
   PresenterRoute: PresenterRoute,
   ScientistRoute: ScientistRoute,

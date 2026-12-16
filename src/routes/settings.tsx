@@ -1,4 +1,4 @@
-/** Settings in three tabs: General, AI, Power BI. Secrets are written to the server, never read back. */
+/** Settings in four tabs: General, AI, Power BI, Confluence. Secrets are written to the server, never read back. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { BarChart3Icon, BookOpenTextIcon, BotIcon, CheckIcon, DatabaseIcon, EyeIcon, EyeOffIcon, DownloadIcon, ExternalLinkIcon, FolderOpenIcon, Loader2Icon, LogOutIcon, PaletteIcon, PlugZapIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, Trash2Icon, UploadIcon } from "lucide-react";
@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/settings")({ component: Settings, validateSearch: (q: Record<string, unknown>) => ({ tab: typeof q.tab === "string" ? q.tab : undefined }) });
 
-type TabId = "general" | "ai" | "powerbi";
+type TabId = "general" | "ai" | "powerbi" | "confluence";
 
 function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -32,7 +32,7 @@ function Field({ label, hint, children }: { label: string; hint?: ReactNode; chi
   );
 }
 
-const Card = ({ title, children, reset, aside }: { title: string; children: ReactNode; reset?: "general" | "ai" | "powerbi"; aside?: ReactNode }) => (
+const Card = ({ title, children, reset, aside }: { title: string; children: ReactNode; reset?: "general" | "ai" | "powerbi" | "confluence"; aside?: ReactNode }) => (
   <section className="flex flex-col gap-5 rounded-3xl border p-6">
     <div className="flex items-center gap-2">
       <h2 className="flex-1 text-[16px] font-semibold">{title}</h2>
@@ -312,21 +312,40 @@ function PowerBi({ s }: { s: AppSettings }) {
   );
 }
 
+/** Confluence: pages added as documents (Library, a chat's documents) are read with this site and key. */
+function Confluence({ s }: { s: AppSettings }) {
+  const save = useSave();
+  const c = s.confluence;
+  const fromEnv = (k: string) => (s.env.includes(`confluence.${k}`) ? " (default from .env)" : "");
+  return (
+    <div className="flex flex-col gap-5">
+      <Card title="Confluence" reset="confluence">
+        <div className="text-[12.5px] text-muted-foreground">Confluence pages can be added as documents by their link (Library › Documents, or a chat's documents): their content is read as markdown, their title is the document's name. Without these settings, adding a Confluence page fails.</div>
+        <Field label="Address" hint={`The site, e.g. https://<site>.atlassian.net/wiki${fromEnv("url")}`}><TextSetting value={c.url} placeholder="https://<site>.atlassian.net/wiki" onSave={(url) => void save({ confluence: { url: url.trim() } })} mono /></Field>
+        <Field label="Email" hint={`Confluence Cloud: the account's email. Data Center: empty (the token is a personal access token)${fromEnv("email")}`}><TextSetting value={c.email} placeholder="name@company.com" onSave={(email) => void save({ confluence: { email: email.trim() } })} /></Field>
+        <Field label="API token" hint={`Cloud: id.atlassian.com › Security › API tokens${fromEnv("key")}`}><SecretInput set={c.keySet} onSave={(key) => void save({ confluence: { key } })} /></Field>
+        <Field label="Check" hint="Asks Confluence who the key is."><TestButton path="/settings/test-confluence" /></Field>
+      </Card>
+    </div>
+  );
+}
+
 function Settings() {
   const s = useSettings();
   // The tab in the address (?tab=ai).
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const tab = (["general", "ai", "powerbi"].includes(search.tab ?? "") ? search.tab : "general") as TabId;
+  const tab = (["general", "ai", "powerbi", "confluence"].includes(search.tab ?? "") ? search.tab : "general") as TabId;
   const setTab = (t: TabId) => void navigate({ search: { tab: t }, replace: true });
   const tabs = [
     { id: "general" as const, label: "General", icon: <PaletteIcon /> },
     { id: "ai" as const, label: "AI", icon: <BotIcon /> },
     { id: "powerbi" as const, label: "Power BI", icon: <span className="text-[11px] font-bold">BI</span> },
+    { id: "confluence" as const, label: "Confluence", icon: <BookOpenTextIcon /> },
   ];
   return (
     <Workspace screen="settings" title="Settings" tabs={tabs} tab={tab} onTab={setTab}>
-      <div className="mx-auto max-w-4xl p-6">{!s ? <Loading /> : tab === "general" ? <General s={s} /> : tab === "ai" ? <Ai s={s} /> : <PowerBi s={s} />}</div>
+      <div className="mx-auto max-w-4xl p-6">{!s ? <Loading /> : tab === "general" ? <General s={s} /> : tab === "ai" ? <Ai s={s} /> : tab === "powerbi" ? <PowerBi s={s} /> : <Confluence s={s} />}</div>
     </Workspace>
   );
 }

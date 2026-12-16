@@ -16,6 +16,49 @@ import { useRows } from "@/lib/db";
 import { useItemParam } from "@/lib/params";
 import { cn } from "@/lib/utils";
 
+/** Several links in one text: separated by commas, spaces between them or new lines. */
+export const linksOf = (text: string) => text.split(/[,\n]+|\s+(?=https?:\/\/)/).map((l) => l.trim()).filter(Boolean);
+
+/** Adds links one after the other, with a progress bar (`progress`); says what was added and what failed. */
+export function useAddMany(addOne: (link: string) => Promise<number | void>, nouns: [string, string]) {
+  const [progress, setProgress] = useState<{ done: number; total: number; current?: string }>();
+  const run = async (links: string[]) => {
+    const failed: string[] = [];
+    let added = 0;
+    for (const [i, link] of links.entries()) {
+      setProgress({ done: i, total: links.length, current: link });
+      try {
+        const n = await addOne(link);
+        added += typeof n === "number" ? n : 1;
+      } catch (e) {
+        failed.push(`${links.length > 1 ? `${link.length > 70 ? `${link.slice(0, 70)}…` : link}: ` : ""}${errorText(e)}`);
+      }
+    }
+    setProgress(undefined);
+    if (added) toast.success(`${added} ${added > 1 ? nouns[1] : nouns[0]} added.`);
+    for (const f of failed) toast.error(f, { duration: 12_000 });
+    return { added, failed: failed.length };
+  };
+  return { progress, run };
+}
+
+/** The progress of several links being added. */
+export function AddProgress({ progress }: { progress?: { done: number; total: number; current?: string } }) {
+  if (!progress) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="h-2 overflow-hidden rounded-full bg-muted">
+        <div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${Math.max(4, (progress.done / progress.total) * 100)}%` }} />
+      </div>
+      <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+        <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+        <span className="tabular-nums">{progress.done + 1} / {progress.total}</span>
+        <span className="truncate">{progress.current}</span>
+      </div>
+    </div>
+  );
+}
+
 type CatalogItem = { id: string; name: string; groupId?: string; appId?: string; workspace: string };
 const PAGE = 20;
 const noun = (kind: string) => (kind === "dataset" ? "semantic model" : kind);
@@ -124,11 +167,18 @@ export function AddDialog({ kind, open, onOpenChange, onAdd }: { kind: "report" 
   const matching = (catalog ?? []).filter((c) => words.every((w) => `${c.name} ${c.workspace}`.toLowerCase().includes(w)));
   const shown = matching.slice(page * PAGE, page * PAGE + PAGE);
   const pages = Math.max(1, Math.ceil(matching.length / PAGE));
-  const link = isPowerBiLink(query) ? parseLink(query) : undefined;
+  const links = linksOf(query).filter(isPowerBiLink);
+  const link = links.length === 1 ? parseLink(links[0]) : undefined;
+  const many = useAddMany(onAdd, [noun(kind), `${noun(kind)}s`]);
+  const addAll = async () => {
+    const r = await many.run(links);
+    if (!r.failed) (onOpenChange(false), setQuery(""));
+  };
   const add = async (key: string, url: string) => {
     setBusy(key);
     try {
       await onAdd(url);
+      toast.success(`${noun(kind)[0].toUpperCase()}${noun(kind).slice(1)} added.`);
       onOpenChange(false);
       setQuery("");
     } catch (e) {
@@ -146,10 +196,16 @@ export function AddDialog({ kind, open, onOpenChange, onAdd }: { kind: "report" 
         </DialogHeader>
         <div className="flex items-center gap-2 rounded-xl border px-3">
           <SearchIcon className="size-4 text-muted-foreground" />
-          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && link && !busy && void add("link", query.trim())} placeholder={kind === "report" ? "Search, or paste the report's address from your browser" : "Search, or paste the link of a model or of one of its reports"} className="h-10 flex-1 bg-transparent text-[14px] outline-none" />
+          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && links.length && !busy && !many.progress && void (links.length > 1 ? addAll() : add("link", links[0]))} placeholder={kind === "report" ? "Search, or paste report addresses (several: separated by commas)" : "Search, or paste links of models or of their reports (several: commas)"} className="h-10 flex-1 bg-transparent text-[14px] outline-none" />
         </div>
+        {links.length > 1 && (
+          <Button variant="dark" onClick={() => void addAll()} disabled={!!many.progress}>
+            {many.progress ? <Loader2Icon className="animate-spin" /> : <PlusIcon />} Add the {links.length} links
+          </Button>
+        )}
+        <AddProgress progress={many.progress} />
         {link && (
-          <Button variant="dark" onClick={() => void add("link", query.trim())} disabled={!!busy}>
+          <Button variant="dark" onClick={() => void add("link", links[0])} disabled={!!busy}>
             {busy === "link" ? <Loader2Icon className="animate-spin" /> : <PlusIcon />} {kind === "dataset" && link.report && !link.dataset ? "Add this report's semantic model" : "Add from the link"}
           </Button>
         )}

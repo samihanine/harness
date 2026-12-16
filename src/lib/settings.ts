@@ -31,7 +31,7 @@ export function useSettings() {
 }
 
 /** Forgets the changes of a part of the settings: back to the .env values. */
-export async function resetSettings(part: "general" | "ai" | "powerbi") {
+export async function resetSettings(part: "general" | "ai" | "powerbi" | "confluence") {
   const s = await post<AppSettings>("/settings/reset", { part });
   current = s;
   listeners.forEach((l) => l(s));

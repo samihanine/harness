@@ -272,7 +272,7 @@ function Teams() {
           {projectError && <ErrorBox>{projectError}</ErrorBox>}
           {reportsError && <ErrorBox>{reportsError}</ErrorBox>}
           {modelsError && <ErrorBox>{modelsError}</ErrorBox>}
-          <div className="label">Documents (given whole to it: SharePoint resources of the library)</div>
+          <div className="label">Documents (given whole to it: SharePoint and Confluence documents of the library)</div>
           <Checks items={(resources ?? []).map((r) => ({ id: r.id, name: r.name }))} ids={c.resourceIds} onChange={(resourceIds) => void save({ resourceIds })} empty="No document in the library." />
           <div className="label">Reports</div>
           <Checks items={(reports ?? []).map((e) => ({ id: e.id, name: e.name }))} ids={c.reportIds} onChange={(reportIds) => void save({ reportIds })} empty="No report in the library." />
