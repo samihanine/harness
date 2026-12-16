@@ -194,12 +194,51 @@ export function wrapperPrompt(system: string, tools: ToolSpec[], withTools = tru
   ].filter(Boolean).join("\n\n");
 }
 
-/** The first JSON object of a text (code fences and text around it tolerated). */
+/**
+ * The object starting at the text's first "{" with its brackets put right: a closer that does not match the one
+ * expected closes what is still open before it (`…"]}]}` missing the "}" of a call), and what is left open at the end
+ * is closed. Models without native tools often drop one bracket in nested JSON with long strings.
+ */
+export function repairJson(text: string): string | undefined {
+  const start = text.indexOf("{");
+  if (start < 0) return undefined;
+  const open: string[] = [];
+  let out = "";
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === "{" || c === "[") open.push(c === "{" ? "}" : "]");
+    else if (c === "}" || c === "]") {
+      if (!open.includes(c)) continue; // a closer with nothing to close: dropped
+      while (open.at(-1) !== c) out += open.pop();
+      open.pop();
+      out += c;
+      if (!open.length) return out;
+      continue;
+    }
+    out += c;
+  }
+  return out + (inString ? '"' : "") + open.reverse().join("");
+}
+
+/** The first JSON object of a text (code fences, text around it and a missing or extra bracket tolerated). */
 export function extractJson(text: string): Record<string, unknown> | undefined {
   const tries = [text.trim(), ...[...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((m) => m[1].trim())];
   for (const t of tries) {
     const j = safeJson(t);
     if (j && typeof j === "object" && !Array.isArray(j)) return j as Record<string, unknown>;
+  }
+  for (const t of tries) {
+    const fixed = repairJson(t);
+    const j = fixed && safeJson(fixed);
+    if (j && typeof j === "object" && !Array.isArray(j) && ("tool_calls" in j || "tool_call" in j || "answer" in j)) return j as Record<string, unknown>;
   }
   // The first balanced {...}, strings taken into account.
   for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
@@ -280,7 +319,11 @@ const REMINDER = (tools: ToolSpec[]) =>
   tools.length
     ? `(Reply with ONE JSON object only: {"tool_calls": [...]} or {"answer": "..."}. Tools: ${tools.map((t) => t.name).join(", ")} — use them for any data, never the web.)`
     : '(Reply with ONE JSON object only: {"answer": "..."}.)';
-const REPAIR = (tools: boolean) => `Your last reply could not be read: it must be ONE valid JSON object and nothing else — ${tools ? '{"tool_calls": [{"name": "...", "arguments": {...}}]} or ' : ""}{"answer": "..."}. Send it again in that format.`;
+const REPAIR = (tools: boolean, call = false) =>
+  `Your last reply could not be read: it must be ONE valid JSON object and nothing else — ${tools ? '{"tool_calls": [{"name": "...", "arguments": {...}}]} or ' : ""}{"answer": "..."}.${call ? " Your tool call is not valid JSON: count the brackets — each call is {\"name\": …, \"arguments\": {…}}, closed by its own }, then ] and } for the list and the object." : ""} Send it again in that format.`;
+/** A reply that was meant as a tool call (whatever is wrong with its JSON). */
+const looksLikeCall = (text: string) => /"tool_calls?"\s*:/.test(text);
+const UNREADABLE_CALL = "I could not run the next step: my request to the tools was not valid JSON, twice. Ask me again to continue.";
 
 type Session = { id: string; key: string; count: number; hash: string };
 const sessions = new Map<string, Session>();
@@ -322,11 +365,11 @@ export async function completeWithTools(
   let a = await ask(text);
   let parsed = parseReply(a.text, req.tools);
   if (!parsed && a.text.trim()) {
-    a = await ask(REPAIR(req.tools.length > 0));
+    a = await ask(REPAIR(req.tools.length > 0, looksLikeCall(a.text)));
     parsed = parseReply(a.text, req.tools);
   }
-  // Still not the format: the reply is taken as the answer itself.
-  if (!parsed) parsed = { answer: a.text.trim(), calls: [] };
+  // Still not the format: the reply is taken as the answer itself — unless it is a tool call, never shown as one.
+  if (!parsed) parsed = { answer: looksLikeCall(a.text) ? UNREADABLE_CALL : a.text.trim(), calls: [] };
 
   const content: Block[] = [];
   const answer = parsed.answer?.trim();

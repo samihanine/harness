@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatCompletions, extractJson, maiaWebChat, parseMaiaWebEnv, type MaiaWebCredentials } from "@server/llm/maia-web";
+import { chatCompletions, extractJson, maiaWebChat, parseReply, parseMaiaWebEnv, type MaiaWebCredentials } from "@server/llm/maia-web";
 import { AuthError, type Message } from "@server/llm/types";
 
 const jwt = (payload: object) => `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
@@ -105,5 +105,27 @@ describe("maia web wrapper", () => {
 
   test("JSON found inside text, braces in strings kept", () => {
     expect(extractJson('Here: {"answer": "a } b"} done')).toEqual({ answer: "a } b" });
+  });
+  /** The call of the Trainer seen in MAIA: the "}" closing the call is missing (`"]}]}`). */
+  const sql = "SELECT v.name, group_concat(f.role || ': ' || f.field, '; ') AS fields FROM visual v LEFT JOIN visual_field f ON f.visual_id=v.id WHERE v.type NOT IN ('slicer','textbox') GROUP BY v.id";
+  const sqlTool = [{ name: "sql", description: "Runs SQL.", schema: { type: "object" } }];
+  const missingBrace = `{"tool_calls": [{"name": "sql", "arguments": {"statements": [${JSON.stringify(sql)}]}]}`;
+
+  test("a tool call missing a bracket is still run", () => {
+    expect(parseReply(missingBrace, sqlTool)).toEqual({ answer: undefined, calls: [{ name: "sql", args: { statements: [sql] } }] });
+    // Left open at the end, and an extra closer.
+    expect(parseReply('{"tool_calls": [{"name": "sql", "arguments": {"statements": ["SELECT 1"]', sqlTool)?.calls[0].args).toEqual({ statements: ["SELECT 1"] });
+    expect(parseReply('{"answer": "ok"}}', sqlTool)?.answer).toBe("ok");
+    // Brackets inside strings are not counted.
+    expect(parseReply('{"tool_calls": [{"name": "sql", "arguments": {"statements": ["SELECT \'{[\' AS x"]}]}', sqlTool)?.calls[0].args).toEqual({ statements: ["SELECT '{[' AS x"] });
+  });
+
+  test("a tool call that stays unreadable is never shown as the answer", async () => {
+    const broken = '{"tool_calls": [{"name": "sql", "arguments": {"statements": ["SELECT 1" "SELECT 2"]}}]}';
+    const { calls, fetcher } = fakeMaia([broken, broken]);
+    const r = await maiaWebChat(() => creds, () => "conv-3", fetcher).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: sqlTool, model: "auto", effort: "low", signal: new AbortController().signal });
+    const text = r.message.content.find((b) => b.type === "text") as { text: string };
+    expect(text.text).not.toContain("tool_calls");
+    expect(calls.at(-1)!.body.message).toContain("count the brackets");
   });
 });
