@@ -67,8 +67,9 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
   },
   presenter: {
     system: () => PRESENTER,
-    tables: [...SLIDE_TABLES, "report", "page", "visual", ...MODEL_TABLES, "resource"],
-    tools: () => [...read, undo, getSlideScreenshot, readPowerPoint, getPageScreenshot],
+    tables: [...SLIDE_TABLES, "report", "page", "visual", "visual_field", "filter", ...MODEL_TABLES, "analysis", "analysis_table", "resource"],
+    // Everything that reads Power BI, the analyses and the documents (the report and analysis tools work on rows, no screen needed).
+    tools: () => [...read, undo, getSlideScreenshot, readPowerPoint, getPageScreenshot, getVisualData, getTableData],
     // The presentation on screen, and the user's own layouts (made or changed for it).
     writable: (t) => [...own(t, "presentation"), { owned: true, kinds: ["layout"] }, conversation(t)],
   },

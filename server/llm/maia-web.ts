@@ -289,8 +289,11 @@ type AnyMessage = { role: "user" | "assistant"; content: AnyBlock[] };
 
 const extOf = (mediaType: string) => mediaType.split("/")[1]?.replace("jpeg", "jpg").replace(/\W.*$/, "") || "bin";
 
-/** A message as text for MAIA; its pictures and files uploaded first. */
-async function renderMessage(m: AnyMessage, upload: (f: { name: string; mediaType: string; data: string }) => Promise<void>) {
+/**
+ * A message as text for MAIA; its pictures and files uploaded first. Without `upload` (history given again in a new
+ * MAIA conversation) pictures are only mentioned and tool results cut to `maxResult` characters.
+ */
+async function renderMessage(m: AnyMessage, upload?: (f: { name: string; mediaType: string; data: string }) => Promise<void>, maxResult = Infinity) {
   if (m.role === "assistant") {
     const answer = m.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n");
     const calls = m.content.filter((b) => b.type === "tool_call").map((b) => ({ name: (b as any).name, arguments: (b as any).args }));
@@ -299,6 +302,7 @@ async function renderMessage(m: AnyMessage, upload: (f: { name: string; mediaTyp
   const out: string[] = [];
   let n = 0;
   const attach = async (b: { type: string; mediaType: string; data: string; name?: string }) => {
+    if (!upload) return `[${b.type === "image" ? "Picture" : "File"} seen earlier, not attached again]`;
     const name = b.name ?? `picture-${Date.now()}-${++n}.${extOf(b.mediaType)}`;
     await upload({ name, mediaType: b.mediaType, data: b.data });
     return `[${b.type === "image" ? "Picture" : "File"} attached to the conversation as the document "${name}"]`;
@@ -309,7 +313,9 @@ async function renderMessage(m: AnyMessage, upload: (f: { name: string; mediaTyp
     else if (b.type === "tool_result") {
       const parts: string[] = [];
       for (const c of b.content) parts.push(c.type === "text" ? c.text : await attach(c));
-      out.push(`<tool_result name="${b.name}" id="${b.id}" status="${b.isError ? "error" : "ok"}">\n${parts.join("\n")}\n</tool_result>`);
+      let result = parts.join("\n");
+      if (result.length > maxResult) result = `${result.slice(0, maxResult)}\n…[cut: call the tool again for the rest]`;
+      out.push(`<tool_result name="${b.name}" id="${b.id}" status="${b.isError ? "error" : "ok"}">\n${result}\n</tool_result>`);
     }
   }
   return out.join("\n\n");
@@ -317,7 +323,7 @@ async function renderMessage(m: AnyMessage, upload: (f: { name: string; mediaTyp
 
 const REMINDER = (tools: ToolSpec[]) =>
   tools.length
-    ? `(Reply with ONE JSON object only: {"tool_calls": [...]} or {"answer": "..."}. Tools: ${tools.map((t) => t.name).join(", ")} — use them for any data, never the web.)`
+    ? `(Reply with ONE JSON object only: {"tool_calls": [...]} or {"answer": "..."}. Your tools are available and work: ${tools.map((t) => t.name).join(", ")} — call them for any data (never the web); a tool error is about that call's arguments: fix them and call again.)`
     : '(Reply with ONE JSON object only: {"answer": "..."}.)';
 const REPAIR = (tools: boolean, call = false) =>
   `Your last reply could not be read: it must be ONE valid JSON object and nothing else — ${tools ? '{"tool_calls": [{"name": "...", "arguments": {...}}]} or ' : ""}{"answer": "..."}.${call ? " Your tool call is not valid JSON: count the brackets — each call is {\"name\": …, \"arguments\": {…}}, closed by its own }, then ] and } for the list and the object." : ""} Send it again in that format.`;
@@ -325,9 +331,22 @@ const REPAIR = (tools: boolean, call = false) =>
 const looksLikeCall = (text: string) => /"tool_calls?"\s*:/.test(text);
 const UNREADABLE_CALL = "I could not run the next step: my request to the tools was not valid JSON, twice. Ask me again to continue.";
 
-type Session = { id: string; key: string; count: number; hash: string };
+type Session = { id: string; key: string; count: number; hash: string; chars: number; since: { sends: number; chars: number } };
 const sessions = new Map<string, Session>();
 const hashOf = (v: unknown) => Bun.hash(JSON.stringify(v)).toString(36);
+
+/**
+ * MAIA keeps only the end of a long conversation in the model's view: the first message (the protocol, the tools, the
+ * app's instructions) drops out after a few big tool results, and the model then believes it has no tools. So the
+ * instructions are given again at each user message and after a few steps, and a MAIA conversation that got too long
+ * is started again with its history in short.
+ */
+const AGAIN_AFTER = { sends: 5, chars: 60_000 };
+const MAX_CHARS = 250_000;
+/** A tool result at most in a history given again (the model calls the tool again for more). */
+const HISTORY_RESULT_CHARS = 2_000;
+/** What a picture or file counts for in a MAIA conversation's length. */
+const ATTACHMENT_CHARS = 3_000;
 
 /** One step of a conversation with tools: the new messages sent, the reply read as tool calls or an answer. */
 export async function completeWithTools(
@@ -336,28 +355,41 @@ export async function completeWithTools(
 ): Promise<{ message: Message; usage?: { input: number; output: number }; valid: boolean; model?: string }> {
   const key = hashOf([req.system, req.tools.map((t) => t.name)]);
   const known = req.sessionKey ? sessions.get(req.sessionKey) : undefined;
-  const reuse = known && known.key === key && req.messages.length > known.count && hashOf(req.messages.slice(0, known.count)) === known.hash;
+  const reuse = !!known && known.key === key && known.chars < MAX_CHARS && req.messages.length > known.count && hashOf(req.messages.slice(0, known.count)) === known.hash;
   // MAIA keeps its own system prompt and takes `system_prompt` as light custom instructions: the protocol,
   // the tools and the app's instructions go in the first message of each MAIA conversation too.
-  const id = reuse ? known.id : await client.createConversation(wrapperPrompt("", req.tools, false), "Assistant", req.signal);
-  const upload = async (f: { name: string; mediaType: string; data: string }) => void (await client.uploadDocument(id, f, req.signal));
+  const id = reuse ? known!.id : await client.createConversation(wrapperPrompt("", req.tools, false), "Assistant", req.signal);
+  let attached = 0;
+  const upload = async (f: { name: string; mediaType: string; data: string }) => {
+    attached++;
+    await client.uploadDocument(id, f, req.signal);
+  };
 
-  const fresh = reuse ? req.messages.slice(known.count) : req.messages;
-  const rendered: string[] = [];
-  for (const m of fresh) rendered.push(await renderMessage(m, upload));
+  const fresh = reuse ? req.messages.slice(known!.count) : req.messages;
   let text: string;
-  if (reuse || fresh.length === 1) text = rendered.join("\n\n");
-  else {
-    // A new MAIA conversation for a conversation that already went on: its history given in the first message.
-    const history = fresh.slice(0, -1).map((m, i) => `[${m.role === "user" ? "user" : "you (your JSON reply)"}]\n${rendered[i]}`).join("\n\n");
-    text = `The conversation so far:\n\n${history}\n\n[user — the message to answer now]\n${rendered.at(-1)}`;
+  if (reuse || fresh.length === 1) {
+    const rendered: string[] = [];
+    for (const m of fresh) rendered.push(await renderMessage(m, upload));
+    text = rendered.join("\n\n");
+  } else {
+    // A new MAIA conversation for a conversation that already went on: its history in short in the first message.
+    const history: string[] = [];
+    for (const m of fresh.slice(0, -1)) history.push(`[${m.role === "user" ? "user" : "you (your JSON reply)"}]\n${await renderMessage(m, undefined, HISTORY_RESULT_CHARS)}`);
+    text = `The conversation so far:\n\n${history.join("\n\n")}\n\n[user — the message to answer now]\n${await renderMessage(fresh.at(-1)!, upload)}`;
   }
+  // A message of the user (not only tool results), or the instructions sent long ago: given again.
+  const userTurn = fresh.some((m) => m.role === "user" && m.content.some((b) => b.type === "text"));
+  const again = reuse && (userTurn || known!.since.sends >= AGAIN_AFTER.sends || known!.since.chars >= AGAIN_AFTER.chars);
   if (!reuse) text = `<application_instructions>\n${wrapperPrompt(req.system, req.tools)}\n</application_instructions>\n\n${text}`;
+  else if (again) text = `<application_instructions>\nStill in force (repeated so you keep them in view):\n\n${wrapperPrompt(req.system, req.tools)}\n</application_instructions>\n\n${text}`;
   text += `\n\n${REMINDER(req.tools)}`;
 
   const usage = { input: 0, output: 0 };
+  let sent = 0;
   const ask = async (message: string) => {
+    sent += message.length;
     const a = await client.send(id, message, { model: req.model, signal: req.signal });
+    sent += a.text.length;
     usage.input += a.usage?.input ?? 0;
     usage.output += a.usage?.output ?? 0;
     return a;
@@ -380,7 +412,11 @@ export async function completeWithTools(
   // An unknown tool name still goes to the app, whose answer ("No tool …") gives the model the right names.
   for (const c of parsed.calls) content.push({ type: "tool_call", id: `call_${crypto.randomUUID().slice(0, 12)}`, name: c.name, args: c.args });
   const message: Message = { role: "assistant", content };
-  if (req.sessionKey) sessions.set(req.sessionKey, { id, key, count: req.messages.length + 1, hash: hashOf([...req.messages, message]) });
+  if (req.sessionKey) {
+    const chars = sent + attached * ATTACHMENT_CHARS;
+    const since = reuse && !again ? { sends: known!.since.sends + 1, chars: known!.since.chars + chars } : { sends: 1, chars };
+    sessions.set(req.sessionKey, { id, key, count: req.messages.length + 1, hash: hashOf([...req.messages, message]), chars: (reuse ? known!.chars : 0) + chars, since });
+  }
   return { message, usage, valid: a.valid, model: a.model };
 }
 

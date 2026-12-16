@@ -287,20 +287,26 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
         say({ type: "text", text: `\n\n(Stopped after ${s.ai.maxSteps} steps: Settings › AI › maximum steps.)` });
         break;
       }
-      const result = await llm.complete({ system: conv.system, messages: conv.messages, tools: specs, model: s.ai.model, effort: s.ai.effort, signal, onText: (t) => say({ type: "text", text: t }) });
+      // While the first question is still owed, the text waits: an answer without it is sent back (not shown, so
+      // it does not flash before the question's options).
+      const hold = !conv.state.asked && !reminded;
+      let held = "";
+      const result = await llm.complete({ system: conv.system, messages: conv.messages, tools: specs, model: s.ai.model, effort: s.ai.effort, signal, onText: (t) => (hold ? (held += t) : say({ type: "text", text: t })) });
       conv.messages.push(result.message);
+      const calls = result.message.content.filter((b) => b.type === "tool_call");
+      const sendBack = hold && !calls.length && result.stop !== "refusal";
+      // Text next to the question is dropped too: everything to say goes in its message.
+      if (held && !sendBack && !calls.some((c) => c.name === askUser.name)) say({ type: "text", text: held });
       conv.tokens = result.usage?.input ?? conv.tokens;
       if (result.stop === "refusal") {
         say({ type: "text", text: "\n\n(The model declined this request.)" });
         break;
       }
-      const calls = result.message.content.filter((b) => b.type === "tool_call");
       if (!calls.length) {
         // The first message of a conversation gets a clarification question: sent back once if missing.
-        if (!conv.state.asked && !reminded) {
+        if (sendBack) {
           reminded = true;
           conv.messages.push({ role: "user", content: [{ type: "text", text: FIRST_QUESTION_REMINDER }] });
-          say({ type: "text", text: "\n\n" });
           continue;
         }
         break;

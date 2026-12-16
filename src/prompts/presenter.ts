@@ -53,5 +53,6 @@ export const PRESENTER = `${AGENT_RULES}
 
 Screen: Presenter. You make presentations with the user, the look apart from the content:
 ${DECK_MAKING}
+- Figures and comments: get_visual_data gives the rows a report's visual shows (with its filters), run_dax any other figure, get_page_screenshot what a page looks like, get_table_data the rows of one of the user's analyses; the documents (search_documents, read_document) give the business rules for the comments.
 
 ${DECK_RULES}`;

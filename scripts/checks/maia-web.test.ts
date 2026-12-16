@@ -74,6 +74,39 @@ describe("maia web wrapper", () => {
     expect(sent).not.toContain("You are Assistant.");
   });
 
+  test("the instructions again at the user's next message; a MAIA conversation too long started again in short", async () => {
+    const callQ = '{"tool_calls": [{"name": "run_dax", "arguments": {"query": "Q"}}]}';
+    const { calls, fetcher } = fakeMaia([callQ, '{"answer": "Which year?"}', callQ, '{"answer": "Done"}', '{"answer": "Again"}']);
+    const llm = maiaWebChat(() => creds, () => "conv-again", fetcher);
+    const base = { system: "You are Assistant.", tools, model: "auto", effort: "low" as const, signal: new AbortController().signal };
+    const messages: Message[] = [{ role: "user", content: [{ type: "text", text: "Sales?" }] }];
+    const r1 = await llm.complete({ ...base, messages });
+    const call = r1.message.content[0] as Extract<Message["content"][number], { type: "tool_call" }>;
+    messages.push(r1.message, { role: "user", content: [{ type: "tool_result", id: call.id, name: "run_dax", content: [{ type: "text", text: "1" }] }] });
+    await llm.complete({ ...base, messages });
+    // A tool result only: no instructions again.
+    expect(calls.at(-1)!.body.message).not.toContain("### run_dax");
+    messages.push({ role: "assistant", content: [{ type: "text", text: "Which year?" }] }, { role: "user", content: [{ type: "text", text: "2026" }] });
+    const r3 = await llm.complete({ ...base, messages });
+    // The user's answer: the tools and instructions given again, in the same MAIA conversation.
+    expect(calls.filter((c) => c.url.endsWith("/conversations"))).toHaveLength(1);
+    expect(calls.at(-1)!.body.message).toContain("Still in force");
+    expect(calls.at(-1)!.body.message).toContain("### run_dax");
+    const call3 = r3.message.content[0] as Extract<Message["content"][number], { type: "tool_call" }>;
+    messages.push(r3.message, { role: "user", content: [{ type: "tool_result", id: call3.id, name: "run_dax", content: [{ type: "text", text: "x".repeat(260_000) }] }] });
+    const r4 = await llm.complete({ ...base, messages });
+    expect(calls.filter((c) => c.url.endsWith("/conversations"))).toHaveLength(1);
+    messages.push(r4.message, { role: "user", content: [{ type: "text", text: "And 2025?" }] });
+    await llm.complete({ ...base, messages });
+    // Past 250 000 characters: a new MAIA conversation, the big result cut in the history.
+    expect(calls.filter((c) => c.url.endsWith("/conversations"))).toHaveLength(2);
+    const first = calls.at(-1)!.body.message as string;
+    expect(first).toContain("The conversation so far");
+    expect(first).toContain("### run_dax");
+    expect(first).toContain("And 2025?");
+    expect(first.length).toBeLessThan(20_000);
+  });
+
   test("a reply out of the format is asked again, then taken as text", async () => {
     const { calls, fetcher } = fakeMaia(["Sure, here it is", '{"answer": "OK"}']);
     const r = await maiaWebChat(() => creds, () => "conv-2", fetcher).complete({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools, model: "auto", effort: "low", signal: new AbortController().signal });
