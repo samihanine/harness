@@ -250,22 +250,35 @@ const connectionsOf = async (zip: JSZip) => {
  * Files that already have it (a dropped .pbix) or hold their own model are returned unchanged; so is the file when the
  * service cannot give the id.
  */
-export async function withServiceModelId(data: Uint8Array, copy: Ref): Promise<Uint8Array> {
+export async function withServiceModelId(data: Uint8Array, copy: Ref, waits = [0, 3_000, 8_000, 15_000]): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(data);
   if (zip.file("DataModel")) return data;
   const connections = await connectionsOf(zip);
   const live = connections?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive");
   if (!connections || !live || typeof live.PbiServiceModelId === "number") return data;
+  // A report just imported is not always exportable at once (or exported without the id yet): asked a few times.
   let id: number | null | undefined;
-  try {
-    id = (await connectionsOf(await JSZip.loadAsync(await exportedPbix(copy))))?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive")?.PbiServiceModelId;
-  } catch {
-    return data;
+  for (const wait of waits) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      id = (await connectionsOf(await JSZip.loadAsync(await exportedPbix(copy))))?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive")?.PbiServiceModelId;
+    } catch {
+      id = undefined;
+    }
+    if (typeof id === "number") break;
   }
   if (typeof id !== "number") return data;
   live.PbiServiceModelId = id;
   zip.file("Connections", JSON.stringify(connections));
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
+/** Whether Power BI Desktop can open the file's connection: a live connection carries the service's model id. */
+export async function opensInDesktop(data: Uint8Array) {
+  const zip = await JSZip.loadAsync(data);
+  if (zip.file("DataModel")) return true;
+  const live = (await connectionsOf(zip))?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive");
+  return !live || typeof live.PbiServiceModelId === "number";
 }
 
 export async function withDefinition(original: Uint8Array, parts: Part[]): Promise<Uint8Array> {

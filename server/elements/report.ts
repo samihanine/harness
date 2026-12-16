@@ -16,7 +16,7 @@ import { generate, resolverOf, type ReportRows } from "../pbi/rows";
 import { newName } from "../pbi/visual-spec";
 import { layoutProblems } from "../pbi/layout";
 import { partText, type Part } from "../pbi/definitions";
-import { importPbix, pbixParts, withDefinition } from "../pbi/pbix";
+import { importPbix, opensInDesktop, pbixParts, withDefinition, withServiceModelId } from "../pbi/pbix";
 import { isLegacy, legacyToPbir, pbirToLegacy } from "../pbi/legacy";
 import { loadReportRows, reportRow } from "../library/reports";
 import { modelOfRows } from "../library/datasets";
@@ -156,7 +156,16 @@ export const reportStatus = (reportId: number) => ({ writing: pushes.has(reportI
 export async function reportPbix(reportId: number): Promise<Uint8Array> {
   const file = pbixFile(reportId);
   if (!existsSync(file)) throw new Error("The report's .pbix is no longer on the server: drop the file again.");
-  const original = new Uint8Array(await Bun.file(file).arrayBuffer());
+  let original: Uint8Array = new Uint8Array(await Bun.file(file).arrayBuffer());
+  // A file kept without the service's model id (Power BI was slow to give it at import): mended once and kept.
+  if (!(await opensInDesktop(original))) {
+    const r = row<{ pbi_id: string | null }>("SELECT pbi_id FROM report WHERE id = ?", reportId);
+    if (r?.pbi_id) {
+      original = await withServiceModelId(original, { id: r.pbi_id });
+      if (await opensInDesktop(original)) await Bun.write(file, original);
+    }
+    if (!(await opensInDesktop(original))) throw new Error("Power BI has not given the model's id for this report yet: without it Power BI Desktop cannot open the file (\"Invalid connection properties\"). Try again in a minute.");
+  }
   const { parts, errors } = reportDefinition(reportId);
   if (errors.length) throw new Error(errors.slice(0, 6).join("; "));
   const current = await pbixParts(original);
