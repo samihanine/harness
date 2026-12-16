@@ -313,8 +313,9 @@ function Builder() {
           {(acc.state === "none" || acc.state === "denied") && <span>Open {shown.folder} again: “Open or make another report…” in the menu above.</span>}
         </Empty>
       ) : (
-        <>
-          <div className={cn("min-h-0 flex-1 flex-col", tab === "report" ? "flex" : "hidden")}>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {/* The report stays laid out under the other tabs (hidden, not removed): Power BI keeps drawing it. */}
+          <div className={cn("flex min-h-0 flex-1 flex-col", tab !== "report" && "pointer-events-none invisible absolute inset-0")}>
             {legacy && (
               <div className="mx-3 mt-3 flex items-center gap-3 rounded-2xl bg-muted/50 px-4 py-2 text-[12.5px]">
                 <span className="flex-1">This report is in the old format (one report.json): the assistant edits the PBIR format (one file per page and visual), which Power BI Desktop opens as well.</span>
@@ -338,7 +339,7 @@ function Builder() {
           {tab === "files" && <div className="min-h-0 flex-1"><FilesView load={() => filesOf(shown)} version={files} /></div>}
           {tab === "model" && <div className="min-h-0 flex-1"><ModelView datasetId={shown.dataset_id} /></div>}
           {tab === "references" && <div className="min-h-0 flex-1 overflow-auto"><RowChecklist table="report" where={{ kind: "library" }} ids={references} setIds={setReferences} title="Reference reports" hint="The assistant takes them as inspiration (layout, visuals, style), read only: their rows, and what they show." /></div>}
-        </>
+        </div>
       )}
     </Workspace>
   );

@@ -27,7 +27,7 @@ import { closeBrowser, warmReport } from "./capture/browser";
 import { hasApp, staticFile } from "./static";
 import { withSession } from "./session";
 import { asUser, currentUserId, row, rows, run } from "./db";
-import { deleteRow, exportAll, exportTable, insertRow, readTable, updateRow } from "./routes/db";
+import { deleteRow, exportAll, exportTable, insertRow, readTable, updateRow, writeSlidesText } from "./routes/db";
 import { TABLES } from "./db/sql";
 import { addDataset, refreshDataset } from "./library/datasets";
 import { addReport, readReport } from "./library/reports";
@@ -335,6 +335,8 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
   const tab = p.match(/^\/api\/analysis-tables\/(\d+)\/data$/);
   if (tab && m === "GET") return json(await tableData(Number(tab[1]), url.searchParams.has("fresh")));
   // Presenter: a presentation's rows as markdown × templates, drawn as the app draws them (PDF) or as a native PowerPoint.
+  const text = p.match(/^\/api\/presentations\/(\d+)\/text$/);
+  if (text && m === "PUT") return json(await writeSlidesText(Number(text[1]), String(((await req.json()) as { text: string }).text ?? "")));
   const pres = p.match(/^\/api\/presentations\/(\d+)\/(deck|pptx|pdf)$/);
   if (pres && m === "GET") {
     const id = Number(pres[1]);
@@ -346,8 +348,8 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
   }
   if (p === "/api/layouts" && m === "GET") {
     // Every layout the user may use, as the engine draws them (`L<id>`, the keys of the decks), favorites first.
-    const list = rows<{ id: number; key: string }>("SELECT id, key FROM layout WHERE public = 1 OR owner_id = ? ORDER BY favorite DESC, name", userId);
-    return json(list.map((l) => { const t = layoutTemplate(l.id); return t && { ...t, id: `L${l.id}`, rowId: l.id, key: l.key }; }).filter(Boolean));
+    const list = rows<{ id: number; key: string; public: number; presentation_id: number | null }>("SELECT id, key, public, presentation_id FROM layout WHERE public = 1 OR owner_id = ? ORDER BY favorite DESC, name", userId);
+    return json(list.map((l) => { const t = layoutTemplate(l.id); return t && { ...t, id: `L${l.id}`, rowId: l.id, key: l.key, public: !!l.public, presentationId: l.presentation_id }; }).filter(Boolean));
   }
   if (p.startsWith("/api/assets/template/") && m === "GET") {
     const f = staticFile(`assets/template/${p.split("/").pop()!.replace(/[^\w.-]/g, "")}`);

@@ -74,22 +74,53 @@ export function readStructure(files: FileContent[]) {
 const MAX_OUTLINE = 12_000;
 
 /** The outline the AI starts from: every page (or one), its visuals, the report measures. */
+/** The files that are not pages or visuals, by folder (a folder of many files is counted, not listed). */
+function otherFiles(files: FileContent[]) {
+  const others = files.filter((f) => !/\/(page|visual)\.json$/.test(f.path)).map((f) => f.path);
+  const byDir = new Map<string, string[]>();
+  for (const p of others) {
+    const dir = p.includes("/") ? p.slice(0, p.lastIndexOf("/") + 1) : "";
+    byDir.set(dir, [...(byDir.get(dir) ?? []), p]);
+  }
+  return [...byDir].map(([dir, ps]) => (ps.length > 4 && dir ? `${dir} (${ps.length} files)` : ps.join(", "))).join(", ") || "-";
+}
+
+/** The bookmarks by display name, in one line. */
+function bookmarkNames(files: FileContent[]) {
+  const names = files.filter((f) => /^definition\/bookmarks\/[^/]+\.bookmark\.json$/.test(f.path) && f.text).map((f) => {
+    const file = f.path.split("/").pop()!.replace(/\.bookmark\.json$/, "");
+    try {
+      const name = JSON.parse(f.text!).displayName;
+      return name ? `"${name}" (${file})` : file;
+    } catch {
+      return file;
+    }
+  });
+  const shown = names.slice(0, 60).join(", ");
+  return names.length ? `\nBookmarks (definition/bookmarks/<name>.bookmark.json): ${shown}${names.length > 60 ? `, +${names.length - 60}` : ""}` : "";
+}
+
 export function outline(files: FileContent[], o: { page?: string; name?: string } = {}) {
   if (files.some((f) => f.path === "report.json") && !files.some((f) => f.path.startsWith("definition/"))) return "This folder is in the old report format (one report.json): convert it to PBIR first (the Builder's \"Convert to PBIR\" button) to work on it.";
   const { pages, measures } = readStructure(files);
   const chosen = o.page ? pages.filter((p) => [p.name, p.displayName].some((n) => n.toLowerCase() === o.page!.toLowerCase())) : pages;
   if (o.page && !chosen.length) throw new Error(`No page "${o.page}". Pages: ${pages.map((p) => `"${p.displayName}" (${p.name})`).join(", ")}.`);
-  const others = files.filter((f) => !/\/(page|visual)\.json$/.test(f.path)).map((f) => f.path);
-  const head = `${o.name ? `Report "${o.name}": ` : ""}${pages.length} page(s), ${pages.reduce((n, p) => n + p.visuals.length, 0)} visual(s). Other files: ${others.slice(0, 30).join(", ")}${others.length > 30 ? `, +${others.length - 30}` : ""}.`;
-  const pageText = (p: PageInfo, detail: boolean) => {
+  const head = `${o.name ? `Report "${o.name}": ` : ""}${pages.length} page(s), ${pages.reduce((n, p) => n + p.visuals.length, 0)} visual(s). Other files: ${otherFiles(files)}.`;
+  const line = (v: PageInfo["visuals"][number], fields: boolean) =>
+    `\n- ${v.type}${v.title ? ` "${v.title}"` : ""} ${v.name} @${v.x},${v.y} ${v.width}×${v.height} z${v.z}${v.hidden ? " hidden" : ""}${v.group ? ` in ${v.group}` : ""}${fields && v.fields.length ? ` | ${v.fields.join(" | ")}` : ""}${fields && v.text ? ` | text: ${v.text}` : ""}`;
+  const pageText = (p: PageInfo, detail: "all" | "places" | "none") => {
     const top = `\nPage "${p.displayName}" — ${p.dir}/page.json (name ${p.name}, ${p.width}×${p.height}${p.hidden ? ", hidden" : ""}), ${p.visuals.length} visual(s)`;
-    if (!detail) return top;
-    return top + p.visuals.map((v) => `\n- ${v.type}${v.title ? ` "${v.title}"` : ""} ${v.name} @${v.x},${v.y} ${v.width}×${v.height} z${v.z}${v.hidden ? " hidden" : ""}${v.group ? ` in ${v.group}` : ""}${v.fields.length ? ` | ${v.fields.join(" | ")}` : ""}${v.text ? ` | text: ${v.text}` : ""}`).join("");
+    return detail === "none" ? top : top + p.visuals.map((v) => line(v, detail === "all")).join("");
   };
-  let body = chosen.map((p) => pageText(p, true)).join("");
-  if (body.length > MAX_OUTLINE) body = chosen.map((p) => pageText(p, false)).join("") + "\n(Too long to show every visual: outline one page at a time with `page`.)";
+  // as much as fits: every visual with its fields, else every visual's place (fields: outline one page), else the pages
+  let body = chosen.map((p) => pageText(p, "all")).join("");
+  if (body.length > MAX_OUTLINE) {
+    body = chosen.map((p) => pageText(p, "places")).join("");
+    body = body.length > MAX_OUTLINE * 2 ? chosen.map((p) => pageText(p, "none")).join("") + "\n(Too long to show every visual: outline one page at a time with `page`.)" : body + "\n(Fields left out to keep it short: outline one page with `page`, or read the visual.json files.)";
+  }
+  const bookmarks = bookmarkNames(files);
   const ms = measures.length ? `\nReport measures (definition/reportExtensions.json): ${measures.map((m: Json) => `'${m.table}'[${m.name}]`).join(", ")}` : "";
-  return `${head}${body}${ms}\nVisual files: <page dir>/visuals/<visual name>/visual.json.`;
+  return `${head}${body}${ms}${bookmarks}\nVisual files: <page dir>/visuals/<visual name>/visual.json. Read many files at once with patterns (definition/pages/<page>/visuals/*/visual.json + a pointer).`;
 }
 
 /* ------------------------------------------ Patches ------------------------------------------ */

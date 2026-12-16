@@ -87,59 +87,81 @@ export const reportOutline = tool({
   },
 });
 
+/** The files a path names: a path, a folder (ending with /), or a pattern (* within a name, ** across folders). */
+export function matchPaths(files: FileContent[], pattern: string): string[] {
+  const p = pattern.replace(/\\/g, "/").replace(/^\.?\//, "");
+  if (p === "" || p.endsWith("/")) return files.filter((f) => f.path.startsWith(p)).map((f) => f.path);
+  if (!p.includes("*")) return files.some((f) => f.path === p) ? [p] : [];
+  const re = new RegExp(`^${p.split("**").map((part) => part.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*")}$`);
+  return files.filter((f) => re.test(f.path)).map((f) => f.path);
+}
+
+const MAX_READ = 28_000;
+
 export const readReportFiles = tool({
   name: "read_report_files",
   description:
-    "Read files of the report folder (10 at most per call), whole or one part of each (`pointer`, e.g. /visual/objects). A path ending with / lists the files under it. Read the files you change before writing them, and only those.",
-  args: z.object({ report_id: z.number().int().optional(), paths: z.array(z.string()).min(1).max(10), pointer: z.string().optional() }),
+    "Read files of the report folder in ONE call: paths, folders (ending with /: lists their files) or patterns (* within a name, ** across folders), e.g. [\"definition/pages/*/visuals/*/visual.json\"] with pointer \"/position\" gives every visual's place, one line each; [\"definition/bookmarks/*.bookmark.json\"] with pointer \"/explorationState/sections\". `pointer` (JSON pointer) keeps one part of each file (files without it are skipped). Whole files come minified. Ask for everything you need at once, never file by file.",
+  args: z.object({ report_id: z.number().int().optional(), paths: z.array(z.string()).min(1).max(30), pointer: z.string().optional() }),
   async run(a, ctx) {
     const r = folderOfCtx(ctx, a.report_id);
     const files = await filesOf(ctx, r);
     const byPath = new Map(files.map((f) => [f.path, f]));
     const out: string[] = [];
+    const left: string[] = [];
+    const missing: string[] = [];
     let size = 0;
-    for (const raw of a.paths) {
-      const p = raw.replace(/\\/g, "/").replace(/^\.?\//, "");
-      if (p === "" || p.endsWith("/")) {
-        out.push(`${p || "/"}:\n${files.filter((f) => f.path.startsWith(p)).map((f) => f.path).join("\n") || "(nothing)"}`);
-        continue;
-      }
-      const f = byPath.get(p);
-      if (!f) {
-        out.push(`${p}: no such file.`);
-        continue;
-      }
-      if (f.text === undefined) {
-        out.push(`${p}: a binary file (${Math.round(((f.base64?.length ?? 0) * 3) / 4 / 1024)} KB).`);
-        continue;
-      }
-      let text = f.text;
-      if (a.pointer && /\.json$|\.pbir$/.test(p)) text = JSON.stringify(pointerOf(parseJson(f.text, p), a.pointer), null, 1);
-      else text = compact(text);
-      if (size + text.length > 28_000) {
-        out.push(`${p}: not shown (this answer is full: read it in another call${a.pointer ? "" : ", or one part with pointer"}).`);
-        continue;
-      }
+    const seen = new Set<string>();
+    const push = (text: string, path: string) => {
+      if (size + text.length > MAX_READ) return void left.push(path);
       size += text.length;
-      out.push(`${p}${a.pointer ? ` ${a.pointer}` : ""}:\n${text}`);
+      out.push(text);
+    };
+    for (const raw of a.paths) {
+      const listing = raw.endsWith("/") || raw === "";
+      const paths = matchPaths(files, raw);
+      if (!paths.length) {
+        missing.push(raw);
+        continue;
+      }
+      if (listing) {
+        push(`${raw || "/"}: ${paths.join(", ")}`, raw);
+        continue;
+      }
+      for (const path of paths) {
+        if (seen.has(path)) continue;
+        seen.add(path);
+        const f = byPath.get(path)!;
+        if (f.text === undefined) {
+          push(`${path}: a binary file (${Math.round(((f.base64?.length ?? 0) * 3) / 4 / 1024)} KB)`, path);
+          continue;
+        }
+        if (!/\.(json|pbir|platform)$/.test(path)) {
+          push(`${path}:\n${f.text}`, path);
+          continue;
+        }
+        let value: unknown;
+        try {
+          value = parseJson(f.text, path);
+          if (a.pointer) value = pointerOf(value as Record<string, unknown>, a.pointer);
+        } catch {
+          if (a.pointer) continue; // this file has nothing there
+          push(`${path}:\n${f.text}`, path);
+          continue;
+        }
+        push(`${path}: ${JSON.stringify(value)}`, path);
+      }
     }
-    return out.join("\n\n");
+    if (missing.length) out.push(`Nothing at: ${missing.join(", ")}.`);
+    if (left.length) out.push(`Not shown (this answer is full, ${MAX_READ} characters): ${left.length} file(s), from ${left[0]}. Read them in another call, or a smaller part with pointer.`);
+    return out.join("\n") || "Nothing.";
   },
 });
-
-/** A JSON file as short text (one space per level): what the AI reads costs less. */
-function compact(text: string) {
-  try {
-    return JSON.stringify(JSON.parse(text.replace(/^﻿/, "")), null, 1);
-  } catch {
-    return text;
-  }
-}
 
 export const writeReportFiles = tool({
   name: "write_report_files",
   description:
-    "Change the report folder's files in one go (all checked first: JSON, fields against the model and the report measures, page and visual names = their folder names, pages listed in pages.json, places on the page; a refused write changes nothing). Per file: `json` (the whole content), `text`, `patch` (JSON pointer changes: the cheapest for a few values), or `delete`. New page: definition/pages/<name>/page.json and its name added to pages.json pageOrder. New visual: definition/pages/<page>/visuals/<name>/visual.json (names: 20 hex characters, unique). Then preview_report.",
+    "Change the report folder's files in one go (all checked first: JSON, fields against the model and the report measures, page and visual names = their folder names, pages listed in pages.json, places on the page; a refused write changes nothing). Per file: `json` (the whole content), `text`, `patch` (JSON pointer changes: the cheapest for a few values; with a pattern path such as definition/pages/<page>/visuals/*/visual.json the same patch goes to every matching file), or `delete`. Put every change of a step in ONE call. New page: definition/pages/<name>/page.json and its name added to pages.json pageOrder. New visual: definition/pages/<page>/visuals/<name>/visual.json (names: 20 hex characters, unique). Then preview_report.",
   args: z.object({ report_id: z.number().int().optional(), files: z.array(fileArg).min(1).max(40) }),
   changes: true,
   async run(a, ctx) {
@@ -150,7 +172,7 @@ export const writeReportFiles = tool({
     const removed: string[] = [];
     for (const f of a.files) {
       const isDir = f.path.endsWith("/");
-      const path = isDir ? safePath(f.path.slice(0, -1)) + "/" : safePath(f.path);
+      const path = isDir ? safePath(f.path.slice(0, -1)) + "/" : f.path.includes("*") ? f.path : safePath(f.path);
       if (f.delete) {
         const gone = isDir ? current.filter((x) => x.path.startsWith(path)).map((x) => x.path) : [path];
         if (!gone.some((p) => byPath.has(p))) throw new Error(`Nothing to remove at ${f.path}.`);
@@ -158,10 +180,26 @@ export const writeReportFiles = tool({
         continue;
       }
       if (isDir) throw new Error(`${f.path}: a file path, not a folder.`);
+      if (f.patch && f.path.includes("*")) {
+        // the same changes to every file the pattern names (e.g. hide the title of every visual of a page)
+        const paths = matchPaths(current, f.path);
+        if (!paths.length) throw new Error(`${f.path}: no file matches.`);
+        for (const p of paths) {
+          const was = written.find((x) => x.path === p) ?? byPath.get(p)!;
+          if (was.text === undefined) continue;
+          const doc = applyPatch(parseJson(was.text, p), f.patch as PatchOp[], p);
+          const i = written.findIndex((x) => x.path === p);
+          if (i >= 0) written.splice(i, 1);
+          written.push({ path: p, text: JSON.stringify(doc, null, 2) });
+        }
+        continue;
+      }
       if (f.patch) {
         const was = written.find((x) => x.path === path) ?? byPath.get(path);
         if (!was?.text && was?.text !== "") throw new Error(`${path}: no such file to patch (write it whole with json).`);
         const doc = applyPatch(parseJson(was.text, path), f.patch as PatchOp[], path);
+        const i = written.findIndex((x) => x.path === path);
+        if (i >= 0) written.splice(i, 1);
         written.push({ path, text: JSON.stringify(doc, null, 2) });
       } else if (f.json !== undefined) written.push({ path, text: JSON.stringify(typeof f.json === "string" ? parseJson(f.json, path) : f.json, null, 2) });
       else if (f.text !== undefined) written.push({ path, text: f.text });

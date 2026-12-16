@@ -18,7 +18,7 @@ import { get } from "@/lib/api";
 export const srcUrl = (src: string) => (src.startsWith("asset:") ? `/api/assets/template/${src.slice(6)}` : src.startsWith("layout:") ? `/api/layouts/media/${src.slice(7)}` : src.startsWith("file:") ? `/api/files/${src.slice(5)}` : src);
 
 /** A layout as the engine draws it, with its row's id. */
-export type Layout = Template & { rowId: number; key: string };
+export type Layout = Template & { rowId: number; key: string; public?: boolean; presentationId?: number | null };
 /** The layouts the user may use (`L<id>`: the keys of the decks), favorites first; read again when the tables change. */
 export function useTemplates(): Layout[] {
   const { data } = useRows("layout", undefined, { limit: 1 });

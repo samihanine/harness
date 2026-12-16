@@ -1,5 +1,6 @@
 /**
- * The Present tab: every slide in a gallery, and the presentation in full screen (arrows, Esc). The Power BI
+ * The Preview tab: every slide in a gallery, and the presentation in full screen (arrows, Esc) from the chosen slide or
+ * the first (the screen's Present button). The Power BI
  * views of the slides are live in full screen — the real report, interactive — over their place on the slide;
  * the PowerPoint keeps pictures of them.
  *
@@ -9,13 +10,13 @@
  * shows under it, with what is loading (or why it could not) over it.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangleIcon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, PlayIcon, RotateCwIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, PlayIcon, XIcon } from "lucide-react";
 import { pageLink, resolveSlide, SLIDE, templateOf, zoneKeys, type Box, type Drawn, type SlideContent, type Template, type Zones } from "@shared/slides";
 import type { Ref } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { embedToken, embedUrl, powerbi, type Report } from "@/features/powerbi/embed";
 import { errorText, post } from "@/lib/api";
-import { refreshPowerbi, retryView, SlideView, statusOf, usePowerbiState, usePrefetch, useZoneState, viewStatus, ViewOverlay } from "./slides";
+import { retryView, SlideView, statusOf, usePowerbiState, usePrefetch, useZoneState, viewStatus, ViewOverlay } from "./slides";
 
 type Resolved = { url: string; ref?: Ref; pageName?: string; visualName?: string; error?: string };
 type View = Extract<Drawn, { type: "powerbi" }>;
@@ -166,7 +167,7 @@ function Pill({ box, scale, live }: { box: Box; scale: number; live: Live }) {
   );
 }
 
-function FullScreen({ slides, templates, start, onClose }: { slides: SlideContent[]; templates: Template[]; start: number; onClose: () => void }) {
+export function FullScreen({ slides, templates, start, onClose }: { slides: SlideContent[]; templates: Template[]; start: number; onClose: () => void }) {
   const [i, setI] = useState(start);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [views, setViews] = useState<Record<string, Resolved>>({});
@@ -260,25 +261,25 @@ function FullScreen({ slides, templates, start, onClose }: { slides: SlideConten
   );
 }
 
-export function Present({ slides, templates }: { slides: SlideContent[]; templates: Template[] }) {
-  const [playing, setPlaying] = useState<number>();
+/** The Preview tab: every slide in a gallery; one is chosen (a click), then presented from it (a double click, or the button). */
+export function Preview({ slides, templates, onPresent }: { slides: SlideContent[]; templates: Template[]; onPresent: (from: number) => void }) {
+  const [chosen, setChosen] = useState(0);
+  const at = Math.min(chosen, Math.max(0, slides.length - 1));
   const hasPowerbi = slides.some((c) => c.powerbi.length);
   return (
     <div className="flex flex-col gap-4 p-6">
       <div className="flex items-center gap-2">
-        <div className="flex-1 text-[13px] text-muted-foreground">{slides.length} slides{hasPowerbi ? " · Power BI views live in full screen (each report loaded once for the whole presentation)" : ""}</div>
-        {hasPowerbi && <Button variant="outline" size="sm" title="Take the Power BI pictures and places again (new data, a changed report)" onClick={refreshPowerbi}><RotateCwIcon /> Refresh Power BI</Button>}
-        <Button variant="dark" size="sm" disabled={!slides.length} onClick={() => setPlaying(0)}><PlayIcon /> Present</Button>
+        <div className="flex-1 text-[13px] text-muted-foreground">{slides.length} slides · a click chooses a slide, a double click presents from it{hasPowerbi ? " · Power BI views live in full screen" : ""}</div>
+        <Button variant="dark" size="sm" disabled={!slides.length} onClick={() => onPresent(at)}><PlayIcon /> Present from slide {slides.length ? at + 1 : ""}</Button>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
         {slides.map((c, i) => (
-          <button key={i} onClick={() => setPlaying(i)} className="group text-left" title="Present from this slide">
-            <SlideView template={templateOf(templates, c.template)} content={c} className="rounded-xl border shadow-[0_1px_4px_rgba(0,0,0,0.06)] transition-transform group-hover:-translate-y-0.5" />
-            <div className="mt-1 text-[12px] text-muted-foreground">{i + 1}</div>
+          <button key={i} onClick={() => setChosen(i)} onDoubleClick={() => onPresent(i)} className="group text-left" title="Double click: present from this slide">
+            <SlideView template={templateOf(templates, c.template)} content={c} className={`rounded-xl border-2 shadow-[0_1px_4px_rgba(0,0,0,0.06)] transition-transform group-hover:-translate-y-0.5 ${i === at ? "border-primary" : "border-transparent"}`} />
+            <div className={`mt-1 text-[12px] ${i === at ? "font-medium text-primary" : "text-muted-foreground"}`}>{i + 1}{c.title ? ` · ${c.title}` : ""}</div>
           </button>
         ))}
       </div>
-      {playing !== undefined && <FullScreen slides={slides} templates={templates} start={playing} onClose={() => setPlaying(undefined)} />}
     </div>
   );
 }

@@ -184,11 +184,20 @@ export function onChange(kind: ElementKind, hook: Hook) {
   hooks.set(kind, [...(hooks.get(kind) ?? []), hook]);
 }
 
-function owns(conn: Database, kind: ElementKind, id: number | string, userId: number) {
+function owns(conn: Database, kind: ElementKind, id: number | string, userId: number, gone?: Map<string, Row>) {
   const table = kind === "conversation" ? "conversation" : kind;
-  const r = conn.query<{ owner_id: number | null }, [number | string]>(`SELECT owner_id FROM main.${q(table)} WHERE id = ?`).get(id);
+  // An element removed by this batch: its owner as it was.
+  const r = conn.query<{ owner_id: number | null }, [number | string]>(`SELECT owner_id FROM main.${q(table)} WHERE id = ?`).get(id) ?? (gone?.get(`${table}:${id}`) as { owner_id: number | null } | undefined);
   return !!r && r.owner_id === userId;
 }
+
+/** The rows removed by the batch, by table and id: their children removed with them are part of that removal. */
+const removedRows = (changes: Change[]) => new Map(changes.filter((c) => c.op === "delete" && c.before?.id !== undefined).map((c) => [`${c.table}:${c.before!.id}`, c.before!]));
+const PARENTS: [string, string][] = [["report_id", "report"], ["dataset_id", "dataset"], ["presentation_id", "presentation"], ["slide_id", "slide"], ["analysis_id", "analysis"], ["page_id", "page"], ["visual_id", "visual"], ["layout_id", "layout"], ["table_id", "model_table"], ["source_id", "source"], ["slide_visual_id", "slide_visual"]];
+/** A row removed, or unlinked (set null), because its parent is removed in the same batch (the database's cascade). */
+const cascaded = (c: Change, gone: Map<string, Row>) =>
+  (c.op === "delete" && PARENTS.some(([col, table]) => c.before?.[col] != null && gone.has(`${table}:${c.before[col]}`) && !(c.table === table))) ||
+  (c.op === "update" && Object.keys(c.after ?? {}).every((k) => c.after![k] === c.before?.[k] || (c.after![k] == null && PARENTS.some(([col, table]) => col === k && gone.has(`${table}:${c.before?.[k]}`)))));
 
 const elementOf = (table: string, r: Row | undefined) => {
   const e = TABLES[table]?.element;
@@ -198,15 +207,16 @@ const elementOf = (table: string, r: Row | undefined) => {
 /** The elements whose own row is inserted by the batch. */
 const createdBy = (changes: Change[]) => new Set(changes.filter((c) => c.op === "insert" && TABLES[c.table]?.element?.column === "id").map((c) => `${c.element?.kind}:${c.after?.id}`));
 
-function allowed(conn: Database, c: Change, writable: Writable[], userId: number, created: Set<string>) {
+function allowed(conn: Database, c: Change, writable: Writable[], userId: number, created: Set<string>, gone: Map<string, Row>) {
   const a = TABLES[c.table];
+  if (cascaded(c, gone)) return undefined;
   if (!a || a.readOnly) return `${c.table} is read only`;
   for (const r of [c.before, c.after]) {
     if (!r) continue;
     const e = elementOf(c.table, r);
     if (!e) return `${c.table} row ${c.rowid} belongs to nothing you can change`;
     const ok = writable.some((w) =>
-      "owned" in w ? (!w.kinds || w.kinds.includes(e.kind)) && owns(conn, e.kind, e.id, userId)
+      "owned" in w ? (!w.kinds || w.kinds.includes(e.kind)) && owns(conn, e.kind, e.id, userId, gone)
       : "created" in w ? w.kinds.includes(e.kind) && created.has(`${e.kind}:${e.id}`) && owns(conn, e.kind, e.id, userId)
       : w.kind === e.kind && String(w.id) === String(e.id));
     if (!ok) return `${c.table} row ${r.id ?? c.rowid} belongs to ${e.kind} ${e.id}, which you cannot change here`;
@@ -214,12 +224,12 @@ function allowed(conn: Database, c: Change, writable: Writable[], userId: number
   return undefined;
 }
 
-/** A semantic model or report still used elsewhere is not removed (the cascade would change other people's work). */
+/** A semantic model a report still uses is not removed (remove the reports first); anything else goes with its children. */
 function inUse(changes: Change[]) {
-  for (const gone of changes.filter((c) => c.op === "delete" && (c.table === "dataset" || c.table === "report"))) {
+  for (const gone of changes.filter((c) => c.op === "delete" && c.table === "dataset")) {
     const id = gone.before!.id;
-    const users = changes.filter((c) => c !== gone && ((c.table === "report" && c.op === "update" && c.before?.dataset_id === id && gone.table === "dataset") || (c.table === "source" && c.before?.dataset_id === id && gone.table === "dataset") || (c.table === "slide_visual" && c.before?.report_id === id && gone.table === "report")));
-    if (users.length) throw new Error(`${gone.table} ${id} "${gone.before!.name}" is used by ${[...new Set(users.map((u) => `${u.table === "report" ? "report" : u.table === "source" ? "analysis" : "presentation"} ${u.before!.report_id ?? u.before!.analysis_id ?? u.before!.presentation_id ?? u.before!.id}`))].slice(0, 8).join(", ")}: remove those uses first. Nothing was changed.`);
+    const users = changes.filter((c) => c.table === "report" && c.op === "update" && c.before?.dataset_id === id);
+    if (users.length) throw new Error(`Semantic model ${id} "${gone.before!.name}" is used by report ${users.map((u) => `${u.before!.id} "${u.before!.name}"`).slice(0, 8).join(", ")}: remove those reports first. Nothing was changed.`);
   }
 }
 
@@ -310,8 +320,9 @@ export async function runSql(statements: string[], o: SqlOptions): Promise<SqlRe
     changes = collect(conn);
     inUse(changes);
     const created = createdBy(changes);
+    const gone = removedRows(changes);
     for (const ch of changes) {
-      const why = allowed(conn, ch, o.writable, o.userId, created);
+      const why = allowed(conn, ch, o.writable, o.userId, created, gone);
       if (why) throw new Error(`Not allowed: ${why}. Nothing was changed.`);
     }
     // Each element's checks, on this connection (they see the batch); they may complete rows (names, defaults).

@@ -65,6 +65,28 @@ export async function deleteRow(name: string, id: string) {
   return { ok: true, text: resultText(r) };
 }
 
+/**
+ * The Presenter's Content tab: the slides' markdown as one text, a slide per block between `---` lines. Each block is
+ * written to the slide at its place (its layout, fields and Power BI views kept); more blocks make slides (the layout of
+ * the one before), fewer remove the last ones. One batch: undone whole.
+ */
+export async function writeSlidesText(presentationId: number, text: string) {
+  if (row<{ owner_id: number }>("SELECT owner_id FROM presentation WHERE id = ?", presentationId)?.owner_id !== currentUserId()) throw Object.assign(new Error(`Presentation ${presentationId} is not yours.`), { status: 403 });
+  const slides = rows<{ id: number; position: number; layout_id: number | null; markdown: string }>("SELECT id, position, layout_id, markdown FROM slide WHERE presentation_id = ? ORDER BY position, id", presentationId);
+  const blocks = text.replace(/\r\n/g, "\n").split(/^---[ \t]*$/m).map((b) => b.trim());
+  if (blocks.length > 1 && !blocks.at(-1)) blocks.pop();
+  const str = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  const layoutOf = (i: number) => slides[Math.min(i, slides.length) - 1]?.layout_id ?? row<{ id: number }>("SELECT id FROM layout WHERE key = 'content' AND builtin = 1")?.id ?? null;
+  const last = slides.at(-1)?.position ?? 0;
+  const statements = [
+    ...blocks.flatMap((b, i) => (i < slides.length ? (slides[i].markdown.trim() === b ? [] : [`UPDATE slide SET markdown = ${str(b)} WHERE id = ${slides[i].id}`]) : [`INSERT INTO slide (presentation_id, position, layout_id, markdown) VALUES (${presentationId}, ${last + i - slides.length + 1}, ${lit(layoutOf(i))}, ${str(b)})`])),
+    ...slides.slice(blocks.length).map((x) => `DELETE FROM slide WHERE id = ${x.id}`),
+  ];
+  if (!statements.length) return { ok: true };
+  const r = await runSql(statements, { userId: currentUserId(), writable: [{ kind: "presentation", id: presentationId }] }).catch(refused);
+  return { ok: true, text: resultText(r) };
+}
+
 /** Everything the user may see, as JSON (the library and their work; documents' markdown included). */
 /** Every row of a table the user may see, every column but the hidden ones (documents' markdown whole). */
 function allRows(name: string, userId: number) {

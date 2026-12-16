@@ -131,8 +131,14 @@ test("the AI's tools on a server folder: outline, add visuals, patch, refused wr
     await tools.undoReportFiles.run({}, ctx);
     expect(existsSync(join(r.folder!, ...path.split("/")))).toBe(true);
     const read = String(await tools.readReportFiles.run({ paths: [path, "definition/pages/"], pointer: "/position" }, ctx));
-    expect(read).toContain('"x": 20');
+    expect(read).toContain('"x":20');
     expect(read).toContain("definition/pages/pages.json");
+    // Patterns: every visual's place in one call, one line each; the same patch to every matching file.
+    const many = String(await tools.readReportFiles.run({ paths: ["definition/pages/*/visuals/*/visual.json", "definition/nothing/*.json"], pointer: "/position" }, ctx));
+    expect(many).toContain(`${path}: {`);
+    expect(many).toContain("Nothing at: definition/nothing/*.json");
+    await tools.writeReportFiles.run({ files: [{ path: "definition/pages/**/visual.json", patch: [{ op: "set", pointer: "/position/y", value: 30 }] }] }, ctx);
+    expect(JSON.parse(await readFile(join(r.folder!, ...path.split("/")), "utf8")).position.y).toBe(30);
     // Another user's conversation cannot change it.
     await expect(tools.writeReportFiles.run({ files: [{ path, patch: [] }] }, { ...ctx, writable: [] })).rejects.toThrow("cannot be changed");
   });

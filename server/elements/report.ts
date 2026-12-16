@@ -37,7 +37,9 @@ const STRUCTURE = new Set(["page", "visual", "visual_field", "visual_property", 
 
 onChange("report", {
   check: (_conn, changes) => {
-    const structural = changes.find((c) => STRUCTURE.has(c.table));
+    // Rows removed with their report go with it.
+    const removed = new Set(changes.filter((c) => c.table === "report" && c.op === "delete").map((c) => Number(c.before!.id)));
+    const structural = changes.find((c) => STRUCTURE.has(c.table) && !(c.op === "delete" && removed.has(Number(c.element!.id))));
     if (structural) throw new Error(`Report ${structural.element!.id}: its ${structural.table} rows are read only (what Power BI holds). A Builder report is changed through its folder's files (report_outline, write_report_files).`);
     return [];
   },

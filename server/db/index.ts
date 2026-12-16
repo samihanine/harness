@@ -15,12 +15,13 @@ import { DATA_DIR } from "../settings";
 import * as schema from "./schema";
 import init from "./migrations/0000_init.sql" with { type: "text" };
 import reportFolder from "./migrations/0001_report_folder.sql" with { type: "text" };
+import layoutPresentation from "./migrations/0002_layout_presentation.sql" with { type: "text" };
 import catalog from "../pbi/format-catalog.json";
 import { BUTTON_ICONS, ROLES } from "../pbi/visual-spec";
 import { DEFAULT_TEMPLATES } from "@shared/slide-templates";
 import { elementRows, type ElementRow } from "./layouts";
 
-const MIGRATIONS: [string, string][] = [["0000_init", init], ["0001_report_folder", reportFolder]];
+const MIGRATIONS: [string, string][] = [["0000_init", init], ["0001_report_folder", reportFolder], ["0002_layout_presentation", layoutPresentation]];
 
 export const DB_FILE = process.env.HUB_DB ?? join(DATA_DIR, "assistant.db");
 

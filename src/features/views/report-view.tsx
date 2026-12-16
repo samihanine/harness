@@ -15,8 +15,9 @@ function Zoom({ report, element }: { report: Report; element: HTMLElement | null
   const [zoom, setZoom] = useState(1);
   const fit = () => fitReport(report).then((z) => (setBase(z), setZoom(z)));
   useEffect(() => {
-    // Each page opens fitted to the width (also after a resize of the area).
-    const refit = () => void fit();
+    // Each page opens fitted to the width (also after a resize of the area; never while the area is hidden: a zoom
+    // fitted to nothing leaves the report blank when it is shown again).
+    const refit = () => void (element && !element.offsetWidth ? undefined : fit());
     refit();
     report.on("pageChanged", refit);
     let t: ReturnType<typeof setTimeout>;

@@ -509,6 +509,8 @@ export const layout = sqliteTable("layout", {
   builtin: flag("builtin").notNull().default(false),
   owner_id: owner(),
   public: flag("public").notNull().default(true),
+  /** The presentation it was made for (shown first there); none for the shared ones. */
+  presentation_id: integer("presentation_id").references(() => presentation.id, { onDelete: "set null" }),
   created_at: created(),
 });
 

@@ -7,7 +7,7 @@ Every screen is a `Workspace` (`src/components/workspace.tsx`): the assistant on
 header chooses the documents, the conversation, its feedback), the screen's title and item (renamable), its tabs as
 pills, its content. Screens: Trainer (Report / Structure / Semantic model), Builder (a .Report folder: Report /
 Files / Semantic model / References, view or edit), Data Scientist (one tab per table / Sources / DAX), Presenter
-(Content / Visual / Present), Messager (Teams assistants), Library (every table in a grid), Settings (General / AI /
+(Content / Layouts / Preview, a Present button), Messager (Teams assistants), Library (every table in a grid), Settings (General / AI /
 Power BI). Code layout: `docs/structure.md`.
 Run with `bun dev` (app on :3300, API on :3301), check with `bun run typecheck` and `bun run test`;
 `bun run build && bun run start` serves the built app and the API on one port; `bun run export:server` makes one
@@ -51,8 +51,8 @@ executable (the app, the headless browser's scripts and the template's pictures 
   `server/analysis/xlsx.ts`).
 - Library (`src/routes/library.tsx`, `server/library/`): models and reports are added by their Power BI link and read
   into rows (a model's tables, columns, measures, relationships; a report's pages, visuals, fields, properties,
-  filters, bookmarks); "Refresh" reads them again. Embed-only reports (`kind: library`, `detail: embed` when the definition cannot be read: pages, visuals, fields, filters and slicer selections from the embed) are distinguished from Builder
-  reports (`kind: pbix`, folders). A model in use cannot be deleted. Resources are SharePoint / OneDrive documents by link,
+  filters, bookmarks); "Refresh" reads them again. Removing a report, a model or a slide removes everything under it (pages, visuals, slides' views…); only a model a report uses cannot be removed. Embed-only reports (`kind: library`, `detail: embed` when the definition cannot be read: pages, visuals, fields, filters and slicer selections from the embed) are distinguished from Builder
+  reports (`kind: pbix`, folders). Resources are SharePoint / OneDrive documents by link,
   converted to markdown (`server/library/markdown.ts`), one document = one row; a folder's link adds its
   direct children (no .aspx pages); descriptions are written by people. The AI reads documents a bounded piece at a
   time (`server/library/passages.ts`): `search_documents` (keywords → best passages, 8 000 characters at most) and
@@ -63,8 +63,8 @@ executable (the app, the headless browser's scripts and the template's pictures 
   computer (Power BI project; the browser holds the read / write access in IndexedDB, `src/features/folder/`, and the
   server reads and writes it through the screen's `folder.*` actions), or one made on the server by an assistant
   (`.local/folders/<id>/`; "Save to my computer" moves it). Report rows: `kind: pbix`, `folder`, `folder_place`; no
-  structure rows. The AI works with `report_outline` → `read_report_files` (a pointer for a part) → `write_report_files`
-  (whole JSON or JSON patches, checked first: JSON, fields against the model, names, pageOrder, layout; undoable) or
+  structure rows. The AI works with `report_outline` (visuals' places, fields, bookmarks; folders of many files counted) → `read_report_files` (paths, folders or patterns such as `definition/pages/*/visuals/*/visual.json`, a pointer for a part: one line per file, in one call) → `write_report_files`
+  (whole JSON or JSON patches, a pattern path patching every matching file, checked first: JSON, fields against the model, names, pageOrder, layout; undoable) or
   `add_report_visuals` (visual.json from a short spec), then `preview_report`. A snapshot per report reads only the
   changed files. The preview is a copy in My workspace imported from the files when their hash changed (one import at
   a time; the screen watches the folder every 3 s, so Power BI Desktop's or an editor's changes show too); Edit mode's
@@ -76,8 +76,9 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - Data Scientist: an analysis has sources (models, or uploaded files as `raw_<id>` tables), tables (group / value
   columns, filters, sort, totals) and conditional formats; each table is computed (DAX for a model, SQL for a file) and
   shown like a Power BI table. "Download Excel" writes a workbook whose CUBE formulas are connected to the models.
-- Presenter: the look apart from the content (`shared/slides.ts`). Layouts are rows (public or own, favorites); content
-  is markdown per slide (`# Title`, body, `![](…)`, `**value** label` items); several Power BI views per slide
+- Presenter: the look apart from the content (`shared/slides.ts`). Layouts are rows (public, or made for a presentation:
+  `presentation_id`, shown first; favorites); content is markdown per slide, edited in Content as one text (`---` between
+  slides, `PUT /api/presentations/<id>/text`) (`# Title`, body, `![](…)`, `**value** label` items); several Power BI views per slide
   (`slide_visual`, each with its page, visual, position and filters in `slide_visual_filter`). The same HTML draws the app,
   the AI's pictures and the PDF; the PowerPoint is native and editable (pptxgenjs). The AI's slide pictures wait 25 s at
   most for Power BI (views still loading are grey boxes). Check: `scripts/checks/slides.ts`.
