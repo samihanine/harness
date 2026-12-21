@@ -15,7 +15,6 @@ import { reportActions } from "@/tools/browser/report-actions";
 import { useChat } from "@/lib/chat";
 import { embedRef, type ReportRow } from "@/lib/db";
 import { screenSearch } from "@/lib/params";
-import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/trainer")({ component: Trainer, validateSearch: screenSearch });
 
@@ -58,14 +57,13 @@ function Trainer() {
       ) : !current ? (
         <Empty icon={<GraduationCapIcon />} title="Choose a report">Pick a report of the library (or add one by its link there): the assistant reads it, filters it and explains it with you.</Empty>
       ) : (
-        <>
-          {/* The report stays loaded on the other tabs: the assistant keeps acting on it. */}
-          <div className={cn("min-h-0 flex-1 flex-col", tab === "report" ? "flex" : "hidden")}>
-            <ReportFrame embed={embed} refOf={ref} />
-          </div>
-          {tab === "structure" && <div className="min-h-0 flex-1"><StructureView reportId={current.id} detail={current.detail} /></div>}
-          {tab === "model" && <div className="min-h-0 flex-1"><ModelView datasetId={current.dataset_id} /></div>}
-        </>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {/* The report stays loaded and shown under the other tabs (they lie over it, never hiding it: a hidden Power
+              BI report can come back blank); the assistant keeps acting on it. */}
+          <ReportFrame embed={embed} refOf={ref} active={tab === "report"} />
+          {tab === "structure" && <div className="absolute inset-0 z-20 flex flex-col bg-card"><div className="min-h-0 flex-1"><StructureView reportId={current.id} detail={current.detail} /></div></div>}
+          {tab === "model" && <div className="absolute inset-0 z-20 flex flex-col bg-card"><div className="min-h-0 flex-1"><ModelView datasetId={current.dataset_id} /></div></div>}
+        </div>
       )}
     </Workspace>
   );

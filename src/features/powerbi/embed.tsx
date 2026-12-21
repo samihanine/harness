@@ -44,6 +44,9 @@ export function useEmbed(ref: Ref | undefined, reloadKey = 0, mode: "view" | "ed
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
+  // Loaded again on request, its view (page, filters, slicers) kept: a report Power BI left blank is drawn anew.
+  const [again, setAgain] = useState(0);
+  const keptView = useRef<string>(undefined);
   // Resolved when the report has drawn (re-created at each load).
   const readyRef = useRef<{ promise: Promise<void>; resolve: () => void; reject: (e: Error) => void }>(undefined);
   const newReady = () => {
@@ -84,6 +87,8 @@ export function useEmbed(ref: Ref | undefined, reloadKey = 0, mode: "view" | "ed
           if (cancelled) return;
           // The first view, to come back to (reset_view).
           (r as Report & { initialState?: string }).initialState = (await r.bookmarksManager.capture().catch(() => undefined))?.state;
+          if (keptView.current) await r.bookmarksManager.applyState(keptView.current).catch(() => undefined);
+          keptView.current = undefined;
           setReport(r);
           void fitReport(r);
         });
@@ -110,11 +115,16 @@ export function useEmbed(ref: Ref | undefined, reloadKey = 0, mode: "view" | "ed
       clearInterval(refresh);
       void powerbi().then(({ service }) => service.reset(el));
     };
-  }, [ref?.id, ref?.groupId, ref?.appId, reloadKey, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ref?.id, ref?.groupId, ref?.appId, reloadKey, mode, again]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Waits for the report to draw (60 s at most). */
   const ready = () =>
     Promise.race([readyRef.current!.promise, new Promise<void>((_, reject) => setTimeout(() => reject(new Error("The report on screen did not finish loading in 60 s.")), 60_000))]);
-  return { element, report, error, loading, ready };
+  /** Loads the report again where it was (its page, filters and slicers). */
+  const reload = async () => {
+    keptView.current = await captureView(report).catch(() => undefined);
+    setAgain((n) => n + 1);
+  };
+  return { element, report, error, loading, ready, reload };
 }
 
 /** A conversation's kept view (bookmark state) shown again, once the report it is about is the one on screen. */

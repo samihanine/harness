@@ -284,11 +284,17 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
     return { output: typeof output === "string" ? text : { text, images }, isError };
   };
 
+  /** The turn's answer kept for the history, and the end said to the browser. */
+  const finish = () => {
+    keepMessages(req.conversationId, [answer]);
+    emit({ type: "done", usage: conv!.tokens ? { input: conv!.tokens, output: 0 } : undefined });
+  };
   try {
     if (provider === "claude-code") {
       const r = await runClaudeCode({ conv, tools, runTool, emit: say, signal, model: s.ai.model, effort: s.ai.effort, maxSteps: s.ai.maxSteps, config: s.ai.claudeCode, user: conv.messages.at(-1)! });
       conv.claudeSession = r.session;
-      return;
+      // Kept like any other answer (the history shows it after a reload).
+      return finish();
     }
     const llm = providerFor(s, () => req.conversationId);
     const specs = tools.map(specOf);
@@ -360,8 +366,7 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
     keepMessages(req.conversationId, [answer]);
     return;
   }
-  keepMessages(req.conversationId, [answer]);
-  emit({ type: "done", usage: conv.tokens ? { input: conv.tokens, output: 0 } : undefined });
+  finish();
 }
 
 /** A long conversation starts again with its text only (the drafts and data stay in the state). */
