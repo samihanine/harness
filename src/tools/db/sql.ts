@@ -7,7 +7,7 @@ import type { ItemRef } from "@shared/types";
 import { row, run } from "@server/db";
 import { columnsOf, lastBatch, resultText, runSql, TABLES, undoWithEffects, type ElementKind } from "@server/db/sql";
 import { TABLE_DOCS } from "@/prompts/tables";
-import { tool, type ToolContext } from "../tool";
+import { manyItems, tool, type ToolContext } from "../tool";
 
 /** Runs statements as the conversation's user, with its writable scope. */
 export const sqlOf = (ctx: ToolContext, statements: string[], maxRows?: number) =>
@@ -15,7 +15,7 @@ export const sqlOf = (ctx: ToolContext, statements: string[], maxRows?: number) 
 
 /** The conversation now works on this element (created by it): it may change it, the screen shows it. */
 export function adoptItem(ctx: ToolContext, item: ItemRef) {
-  if (ctx.conversation.screen !== "teams") ctx.item = item;
+  if (!manyItems(ctx)) ctx.item = item;
   ctx.writable.push({ kind: item.kind as ElementKind, id: item.id });
   // Kept with the conversation: a Teams chat changes its documents again in later answers.
   const was = row<{ created: string | null }>("SELECT created FROM conversation WHERE id = ?", ctx.conversation.id)?.created;

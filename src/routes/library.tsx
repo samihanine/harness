@@ -144,7 +144,12 @@ function Library() {
             columns={COLUMNS[tab]}
             className="flex-1"
             canAdd={!addable && tab !== "conversation" && tab !== "workbook"}
-            actions={addable ? (r) => <RefreshButton kind={tab as "dataset" | "report" | "resource"} id={Number(r.id)} /> : undefined}
+            actions={addable ? (r) => (
+              <>
+                {tab === "resource" && <Button variant="ghost" size="icon-sm" title="Download its markdown (.md)" asChild><a href={`/api/library/resources/${r.id}/markdown`} download><DownloadIcon /></a></Button>}
+                <RefreshButton kind={tab as "dataset" | "report" | "resource"} id={Number(r.id)} />
+              </>
+            ) : undefined}
           />
         )}
       </div>

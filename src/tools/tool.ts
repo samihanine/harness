@@ -59,3 +59,6 @@ export const json = (value: unknown, max = 60_000) => {
 };
 
 export type ChatEmit = (event: ChatEvent) => void;
+
+/** A conversation working on several documents (a Teams chat, the general chat): what it makes does not become its one element. */
+export const manyItems = (ctx: ToolContext) => ctx.conversation.screen === "teams" || ctx.conversation.screen === "chat";

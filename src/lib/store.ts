@@ -1,6 +1,6 @@
 /**
  * What only this browser keeps: the files sent to the server (IndexedDB, sent again when the server no longer has
- * them) and small choices (the last item of each screen, the documents chosen in the chat, the assistant's width) in
+ * them) and small choices (the last item of each screen, the assistant's width) in
  * localStorage. Everything else is in the server's database (src/lib/db.ts).
  */
 import { createStore, get, set } from "idb-keyval";
@@ -66,7 +66,3 @@ export function useLocal<T>(key: string, fallback: T): [T, (v: T) => void] {
   } catch {}
   return [parsed, (v: T) => writeLocal(key, v)];
 }
-
-/** The documents (resources) chosen in a screen's chat: given whole to the assistant at the start of a conversation. */
-export const useChosenResources = (screen: string) => useLocal<number[]>(`resources:${screen}`, []);
-export const chosenResources = (screen: string) => readLocal<number[]>(`resources:${screen}`, []);

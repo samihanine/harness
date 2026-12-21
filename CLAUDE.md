@@ -4,8 +4,8 @@ Assistant v3: a Bun server (`server/`) and a React app (`src/`, TanStack Router 
 reports, analyses linked to Power BI, and PowerPoint decks, with AI assistants that use tools. All the work is
 rows of one SQLite database; the assistants read and change it with SQL; the real files are made from the rows.
 Every screen is a `Workspace` (`src/components/workspace.tsx`): the assistant on the left (foldable, resizable; its
-header chooses the documents, the conversation, its feedback), the screen's title and item (renamable), its tabs as
-pills, its content. Screens: Trainer (Report / Structure / Semantic model), Builder (a .Report folder: Report /
+header chooses the conversation, its feedback), the screen's title and item (renamable), its tabs as
+pills, its content. Screens: Chat (the general assistant, a viewer of tabs), Trainer (Report / Structure / Semantic model), Builder (a .Report folder: Report /
 Files / Semantic model / References, view or edit), Data Scientist (one tab per table / Sources / DAX), Excel (an
 uploaded workbook, one tab per sheet), Presenter
 (Content / Layouts / Preview, a Present button), Messager (Teams assistants), Library (every table in a grid), Settings (General / AI /
@@ -58,8 +58,9 @@ executable (the app, the headless browser's scripts and the template's pictures 
   the page title as name) by link, converted to markdown (`server/library/markdown.ts`), one document = one row; a
   folder's link adds its direct children (no .aspx pages); several links at once, separated by commas (a progress bar); descriptions are written by people. The AI reads documents a bounded piece at a
   time (`server/library/passages.ts`): `search_documents` (keywords → best passages, 8 000 characters at most) and
-  `read_document` (parts of ~6 000 characters, outline first), never their markdown through SQL; the ones chosen in the
-  chat header (or a messenger's) are announced with their sections. A tool result is cut at 30 000 characters. JSON
+  `read_document` (parts of ~6 000 characters, outline first), never their markdown through SQL; every chat reaches every
+  document (a messenger's chosen ones are announced with their sections); the Library downloads a document's markdown
+  (`/api/library/resources/<id>/markdown`). A tool result is cut at 30 000 characters. JSON
   export: `/api/library/export`, each table alone as JSON or CSV: `/api/db/<table>/export.json|csv`.
 - Builder (`server/folders/`, `src/tools/folder/`): a report is a folder of PBIR files — a `.Report` folder of the user's
   computer (Power BI project; the browser holds the read / write access in IndexedDB, `src/features/folder/`, and the
@@ -86,6 +87,17 @@ executable (the app, the headless browser's scripts and the template's pictures 
   computes them on opening: `fullCalcOnLoad`); the screen shows each sheet's first 300 rows × 40 columns as formatted. A
   Teams assistant with Excel edits a sent .xlsx the same way (`import_message_file` with `edit`, `attach_document`
   kind workbook). Check: `workbook.test.ts`.
+- Chat (`src/routes/chat.tsx`, `src/tools/chat/`, `src/prompts/chat.ts`): the general assistant with every screen's
+  tools on several documents at once (those it makes are the conversation's, `conversation.created`), answering the first
+  message at once (`answersFirst`). A viewer of tabs next to it (`shared/tabs.ts`, `src/features/chat/viewer.tsx`): a
+  report (live embed), a DAX query as a table or pivot, a document, a workbook, a presentation, an analysis, a file, a
+  computer folder or one of its files, a note; opened and closed by the user (+, ×) or the AI (`show_tab`, `close_tabs`),
+  sent with each message (`scope.viewer`) and kept in `conversation.tabs`. Files attached are read with `read_file`
+  (text by parts; PDF / Word / PowerPoint / Excel as markdown; PDF pages as pictures); files sent back with
+  `attach_file` (download chips under the answer). Folders of the user's computer (Folders: any folder, File System
+  Access in IndexedDB, `src/features/folder/computer.ts`, `computer.*` screen actions): `list_files`, `read_file`,
+  `write_file` (text, or a document of the app as its file), `open_file` (an .xlsx as a workbook to edit and write back,
+  a sheet as an analysis source, a .pbix as a Builder report). Check: `chat.test.ts`.
 - Presenter: the look apart from the content (`shared/slides.ts`). Layouts are rows (public, or made for a presentation:
   `presentation_id`, shown first; favorites); content is markdown per slide, edited in Content as one text (`---` between
   slides, `PUT /api/presentations/<id>/text`) (`# Title`, body, `![](…)`, `**value** label` items); several Power BI views per slide

@@ -20,6 +20,9 @@ import { attachDocument, importMessageFile } from "@/tools/teams/documents";
 import { FOLDER_TOOLS } from "@/tools/folder/report-files";
 import { EXCEL_TOOLS, createWorkbookTool } from "@/tools/excel/excel";
 import { EXCEL } from "@/prompts/excel";
+import { CHAT } from "@/prompts/chat";
+import { VIEWER_TOOLS } from "@/tools/chat/viewer";
+import { FILE_TOOLS } from "@/tools/chat/files";
 import { TRAINER } from "@/prompts/trainer";
 import { BUILDER } from "@/prompts/builder";
 import { SCIENTIST } from "@/prompts/scientist";
@@ -38,6 +41,8 @@ export type ScreenAgent = {
   /** The tables this screen works with (their columns are given in the system prompt). */
   tables: string[];
   chatMember?: boolean;
+  /** Answers the first message at once (asks only when needed): the general chat. */
+  answersFirst?: boolean;
 };
 
 const MODEL_TABLES = ["dataset", "model_table", "model_column", "measure", "relationship", "hierarchy"];
@@ -49,6 +54,23 @@ const own = (t: TurnInfo, kind: ItemRef["kind"]) => (t.item?.kind === kind ? [{ 
 const read = [sql, describeTables, runDax, searchDocuments, readDocument];
 
 const AGENTS: Record<ScreenId, ScreenAgent> = {
+  chat: {
+    // Every screen's abilities, on several documents at once (those it makes are the conversation's), with the files
+    // attached, the user's computer folders and the viewer's tabs.
+    answersFirst: true,
+    system: () => CHAT,
+    tables: [...MODEL_TABLES, ...REPORT_TABLES, ...ANALYSIS_TABLES, ...SLIDE_TABLES, "workbook", "resource"],
+    tools: () => [
+      ...read, undo, ...VIEWER_TOOLS, ...FILE_TOOLS, getPageScreenshot, getVisualData, getTableData, importFile,
+      getSlideScreenshot, readPowerPoint, ...EXCEL_TOOLS, createWorkbookTool, createReport, ...FOLDER_TOOLS,
+    ],
+    writable: (t) => [
+      { created: true, kinds: ["analysis", "presentation"] },
+      { owned: true, kinds: ["layout"] },
+      ...t.created.map((c) => ({ kind: c.kind, id: c.id }) as Writable),
+      conversation(t),
+    ],
+  },
   trainer: {
     system: () => TRAINER,
     tables: [...MODEL_TABLES, ...REPORT_TABLES, "report_state", "report_state_filter", "resource"],

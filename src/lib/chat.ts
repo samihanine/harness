@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import type { ChatEvent, ChatItem, ChatScope, FileRef, ItemRef, ScreenId } from "@shared/types";
 import { download, errorText, get, patch, post } from "./api";
 import { describeError } from "@/tools/browser/report-actions";
-import { chosenResources, ensureFiles, readLocal, writeLocal } from "./store";
+import { ensureFiles, readLocal, writeLocal } from "./store";
 import { useScreenSearch } from "./params";
 import { dbChanged } from "./db";
 
@@ -133,7 +133,7 @@ export function useChat(o: ChatOptions) {
       const update = () => (messages.set(id, [...list.slice(0, -1), { ...answer, tools: [...answer.tools] }]), changed());
       try {
         const extra = (await opts.current.scope?.()) ?? {};
-        const scope: ChatScope = { ...extra, item: extra.item ?? item, resources: extra.resources ?? chosenResources(screen) };
+        const scope: ChatScope = { ...extra, item: extra.item ?? item, resources: extra.resources };
         await ensureFiles([...files, ...(scope.files ?? [])]);
         const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversationId: id, screen, message: text, files, scope, transcript: history || undefined }) });
         if (!r.ok || !r.body) throw new Error((await r.text()) || `Error ${r.status}`);
@@ -205,6 +205,7 @@ export function useChat(o: ChatOptions) {
           }
           case "effect":
             if (e.name === "ask") answer.ask = e.data as Assistant["ask"];
+            else if (e.name === "file") answer.files = [...(answer.files ?? []), e.data as FileRef];
             else if (!item || itemKey(opts.current.item) === itemKey(item) || e.name === "item") opts.current.onEffect?.(e.name, e.data);
             return update();
           case "error":
@@ -280,4 +281,10 @@ export const toolLabel = (name: string) =>
     search_documents: "Searching the documents…",
     read_document: "Reading a document…",
     undo: "Undoing…",
+    show_tab: "Opening a tab…",
+    list_files: "Looking in the folder…",
+    read_file: "Reading the file…",
+    write_file: "Writing the file…",
+    open_file: "Opening the file…",
+    attach_file: "Preparing the file…",
   })[name] ?? "Working…";

@@ -7,7 +7,7 @@
 import { ignored, isText, type FileContent, type FileEntry } from "@shared/folders";
 
 type Permission = "granted" | "prompt" | "denied";
-type Dir = FileSystemDirectoryHandle & {
+export type Dir = FileSystemDirectoryHandle & {
   queryPermission(o: { mode: "readwrite" }): Promise<Permission>;
   requestPermission(o: { mode: "readwrite" }): Promise<Permission>;
   entries(): AsyncIterable<[string, FileSystemHandle]>;
@@ -35,8 +35,10 @@ async function idbDo<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDB
   });
 }
 
-export const keepHandle = (reportId: number, dir: FileSystemDirectoryHandle) => idbDo<void>("readwrite", (s) => s.put(dir, reportId));
-export const handleOf = (reportId: number) => idbDo<Dir | undefined>("readonly", (s) => s.get(reportId));
+/** Kept by a report's id (Builder), or by a key such as "computer:<name>" (the general chat's folders). */
+export const keepHandle = (key: number | string, dir: FileSystemDirectoryHandle) => idbDo<void>("readwrite", (s) => s.put(dir, key));
+export const handleOf = (key: number | string) => idbDo<Dir | undefined>("readonly", (s) => s.get(key));
+export const forgetHandle = (key: number | string) => idbDo<void>("readwrite", (s) => s.delete(key));
 
 /** The access to a report's folder now: granted, to ask again (a click), or none (the folder was never opened here). */
 export async function access(reportId: number): Promise<Permission | "none"> {
@@ -95,13 +97,13 @@ async function fileAt(dir: Dir, path: string, create = false): Promise<FileSyste
   return at.getFileHandle(parts[parts.length - 1], { create });
 }
 
-const toBase64 = async (blob: Blob) => {
+export const toBase64 = async (blob: Blob) => {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 };
-const fromBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+export const fromBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
 /** Contents read before, kept while the file's date and size stay (the preview sends every file). */
 const cache = new Map<string, { size: number; modified: number; content: FileContent }>();

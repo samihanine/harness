@@ -15,6 +15,17 @@ const Bars = () => (
 
 export function ScreenIcon({ screen, className = "size-[26px]" }: { screen: ScreenId; className?: string }) {
   switch (screen) {
+    case "chat":
+      // Two speech bubbles: the general assistant (the app's own color, no product's).
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden>
+          <path d="M3 6.5A3.5 3.5 0 0 1 6.5 3h7A3.5 3.5 0 0 1 17 6.5v3a3.5 3.5 0 0 1-3.5 3.5H9l-3.6 2.8c-.4.3-.9 0-.9-.4V12.6A3.5 3.5 0 0 1 3 9.5v-3Z" fill="var(--primary)" className="origin-[10px_9px] transition-transform duration-300 group-hover:-translate-y-0.5" />
+          <path d="M19 9.2a3 3 0 0 1 2 2.8v2.6a3 3 0 0 1-1.5 2.6v2.1c0 .4-.5.6-.8.4L15.6 17.5H12a3 3 0 0 1-2.6-1.5h4.1a5.5 5.5 0 0 0 5.5-5.5V9.2Z" fill="var(--primary)" fillOpacity=".45" className="transition-transform delay-75 duration-300 group-hover:translate-y-0.5" />
+          <g fill="#fff" className="transition-opacity duration-300 group-hover:opacity-70">
+            <circle cx="7" cy="8" r="1.1" /><circle cx="10" cy="8" r="1.1" /><circle cx="13" cy="8" r="1.1" />
+          </g>
+        </svg>
+      );
     case "trainer":
       return (
         <svg viewBox="0 0 24 24" className={className} aria-hidden>

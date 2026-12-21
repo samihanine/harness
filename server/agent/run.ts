@@ -8,7 +8,7 @@
  * read only, its tools and tables. Conversations and their messages are rows (the history, a restart).
  */
 import { z } from "zod";
-import type { ChatEvent, ChatItem, ChatRequest, ItemRef } from "@shared/types";
+import type { ChatEvent, ChatItem, ChatRequest, FileRef, ItemRef } from "@shared/types";
 import type { ConversationState, Tool, ToolContext, ToolOutput } from "@/tools/tool";
 import { askUser } from "@/tools/common/ask-user";
 import { tableText } from "@/tools/db/sql";
@@ -24,6 +24,7 @@ import { currentUserId, row, rows, run } from "../db";
 import { reportRef } from "../library/reports";
 import { overview } from "../library/passages";
 import { syncView } from "../trainer/view";
+import { viewerOf, viewerText } from "@/tools/chat/viewer";
 import { FIRST_QUESTION_REMINDER, NOT_ASKED_YET } from "@/prompts/common";
 import type { MessengerCapabilities } from "@shared/messenger";
 
@@ -95,6 +96,7 @@ function conversationRow(req: ChatRequest, userId: number): ConversationRow {
   if (!was) {
     run("INSERT INTO conversation (id, owner_id, screen, item_kind, item_id, title, inspirations, resources) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", req.conversationId, userId, req.screen, item?.kind ?? null, item ? String(item.id) : null, req.message.trim().replace(/\s+/g, " ").slice(0, 80) || "Conversation", refsText(req.scope.inspirations), resources);
   } else run("UPDATE conversation SET item_kind = coalesce(?, item_kind), item_id = coalesce(?, item_id), inspirations = ?, resources = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", item?.kind ?? null, item ? String(item.id) : null, refsText(req.scope.inspirations), resources, req.conversationId);
+  if (req.scope.viewer) run("UPDATE conversation SET tabs = ? WHERE id = ?", JSON.stringify(req.scope.viewer), req.conversationId);
   return row<ConversationRow>("SELECT * FROM conversation WHERE id = ?", req.conversationId)!;
 }
 
@@ -126,7 +128,13 @@ function reminder(t: TurnInfo, tools: Tool[], tables: string[], ctx: ToolContext
     const folder = it.kind === "report" && row<{ n: number }>("SELECT 1 AS n FROM report WHERE id = ? AND kind = 'pbix' AND folder_place IS NOT NULL", it.id);
     lines.push(`${mine ? "You may change" : "On screen (read only)"}: ${label(it.kind, it.id)}${folder ? " — a folder of PBIR files: report_outline, read_report_files, write_report_files / add_report_visuals, preview_report" : it.kind === "report" ? ` — its rows: WHERE report_id = ${it.id}` : it.kind === "presentation" ? ` — its rows: WHERE presentation_id = ${it.id}` : it.kind === "analysis" ? ` — its rows: WHERE analysis_id = ${it.id}` : it.kind === "workbook" ? " — an Excel file: excel_outline, read_excel, edit_excel, undo_excel" : ""}.`);
   } else if (writes.some((w) => "created" in w)) lines.push(`Nothing chosen yet: you may create ${writes.flatMap((w) => ("created" in w ? w.kinds : [])).join(" or ")} (INSERT its row: it becomes the conversation's).`);
-  if (t.created.length && t.scope.teams) lines.push(`Documents of this chat (you may change them): ${t.created.map((c) => label(c.kind, c.id)).join(", ")}.`);
+  const made = [...new Map([...t.created, ...writes.flatMap((w) => ("kind" in w && w.kind !== "conversation" && w.kind !== "layout" ? [{ kind: w.kind, id: Number(w.id) } as ItemRef] : []))].map((c) => [`${c.kind}:${c.id}`, c])).values()];
+  if (made.length && (t.scope.teams || ctx.conversation.screen === "chat")) lines.push(`Documents of this ${t.scope.teams ? "chat" : "conversation"} (you may change them): ${made.map((c) => label(c.kind, c.id)).join(", ")}.`);
+  if (ctx.conversation.screen === "chat") {
+    lines.push(`Viewer (the tabs next to the chat; show_tab / close_tabs):\n${viewerText(viewerOf(ctx))}`);
+    const folders = t.scope.folders ?? [];
+    lines.push(folders.length ? `Computer folders open in this chat (list_files, read_file, write_file): ${folders.map((f) => `"${f.name}"${f.access === "granted" ? "" : " (access to allow again by the user)"}`).join(", ")}.` : "No computer folder is open (the user adds one with Folders).");
+  }
   if (writes.some((w) => "kind" in w && w.kind === "conversation")) lines.push(`Your conversation id: '${t.conversationId}' (its state rows).`);
   if (!writes.length) lines.push("Nothing can be changed here: read only.");
   const insp = t.scope.inspirations ?? [];
@@ -156,7 +164,7 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
   if (!conv) {
     const before = rows<{ role: string; text: string }>("SELECT role, text FROM message WHERE conversation_id = ? ORDER BY position", req.conversationId);
     conv = {
-      state: { id: req.conversationId, screen: req.screen, asked: before.length > 0 || !!req.transcript || !!agent.chatMember, scratch: {} },
+      state: { id: req.conversationId, screen: req.screen, asked: before.length > 0 || !!req.transcript || !!agent.chatMember || !!agent.answersFirst, scratch: {} },
       messages: [],
       system: `${agent.system(turn)}\n\n# The tables of this screen\n\n${tables.map(tableText).join("\n\n")}`,
       resourcesKey: "",
@@ -169,6 +177,8 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
   }
   conv.lastAt = Date.now();
   conv.state.scratch.capabilities = capabilities;
+  // The viewer as the browser has it now (the user may have closed or opened tabs since the last answer).
+  delete conv.state.scratch.viewer;
   // A question was asked at the end of the last turn: this message is its answer.
   if (conv.state.scratch.askedPending) conv.state.asked = true;
   const runId = crypto.randomUUID();
@@ -180,6 +190,7 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
     else if (e.type === "tool" && e.status !== "running") answer.tools.push({ id: e.id, name: e.name, args: e.args, status: e.status, result: e.result?.slice(0, 1500), images: e.images, ms: e.ms });
     else if (e.type === "ask") answer.ask = { message: e.message, questions: e.questions };
     else if (e.type === "effect" && e.name === "ask") answer.ask = e.data as typeof answer.ask;
+    else if (e.type === "effect" && e.name === "file") answer.files = [...(answer.files ?? []), e.data as FileRef];
     else if (e.type === "error") answer.error = e.error;
     emit(e);
   };

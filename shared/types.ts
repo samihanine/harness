@@ -1,4 +1,5 @@
 /** Types shared by the browser and the server: what a chat request carries and the events it streams back. */
+import type { ComputerFolder, Viewer } from "./tabs";
 
 /** A Power BI item: `appId` when opened from a Power BI app, `groupId` its workspace (none: My workspace). */
 export type Ref = { id: string; groupId?: string; appId?: string };
@@ -8,7 +9,7 @@ export type ReportAccess = "view" | "edit";
 export type ReportRef = Ref & { name: string; datasetId?: string; datasetGroupId?: string; access?: ReportAccess; webUrl?: string };
 export type DatasetRef = Ref & { name: string; access?: "view" | "edit" };
 
-export type ScreenId = "trainer" | "builder" | "scientist" | "excel" | "presenter" | "teams";
+export type ScreenId = "chat" | "trainer" | "builder" | "scientist" | "excel" | "presenter" | "teams";
 
 /** An element of the database a screen works on (src/prompts/tables.ts says what each is). */
 export type ItemKind = "report" | "dataset" | "presentation" | "analysis" | "messenger" | "layout" | "resource" | "workbook";
@@ -27,6 +28,9 @@ export type ChatScope = {
   inspirations?: ItemRef[];
   resources?: number[];
   files?: FileRef[];
+  /** The general chat: its viewer's tabs, and the folders of the computer the user opened (by name). */
+  viewer?: Viewer;
+  folders?: ComputerFolder[];
   /** Teams: the assistant and the chat it answers in. */
   teams?: { messengerId: number; chat: string; chatId: string };
 };
@@ -50,7 +54,7 @@ export type ChatEvent =
 /** What the browser keeps of a conversation (IndexedDB) and shows. */
 export type ChatItem =
   | { kind: "user"; text: string; files?: FileRef[] }
-  | { kind: "assistant"; text: string; tools: { id: string; name: string; args: unknown; status: "running" | "done" | "error"; result?: string; images?: number; ms?: number }[]; ask?: { message?: string; questions: AskQuestion[] }; error?: string; running?: boolean };
+  | { kind: "assistant"; text: string; tools: { id: string; name: string; args: unknown; status: "running" | "done" | "error"; result?: string; images?: number; ms?: number }[]; ask?: { message?: string; questions: AskQuestion[] }; error?: string; running?: boolean; /** Files the assistant sent with its answer. */ files?: FileRef[] };
 
 export type ChatRequest = {
   conversationId: string;
@@ -101,6 +105,6 @@ export type SettingsPatch = {
   confluence?: Partial<{ url: string; email: string; key: string }>;
 };
 
-export const SCREENS: ScreenId[] = ["trainer", "builder", "scientist", "excel", "presenter", "teams"];
+export const SCREENS: ScreenId[] = ["chat", "trainer", "builder", "scientist", "excel", "presenter", "teams"];
 
 

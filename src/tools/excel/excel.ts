@@ -8,7 +8,7 @@ import { row } from "@server/db";
 import { readStoredFile } from "@server/files";
 import { applyOps, createWorkbook, findCells, forgetBook, loadBook, outlineBook, readRanges, saveBook, undoBook, type Op } from "@server/workbook/engine";
 import { adoptItem } from "../db/sql";
-import { tool, type ToolContext } from "../tool";
+import { manyItems, tool, type ToolContext } from "../tool";
 
 /** The workbook the tool works on: the one given, else the conversation's (or the last one it made). */
 function workbookOf(ctx: ToolContext, id?: number, write = false) {
@@ -27,7 +27,7 @@ export const createWorkbookTool = tool({
   args: z.object({ name: z.string().trim().min(1).max(120), file_id: z.string().optional() }),
   changes: true,
   async run(a, ctx) {
-    if (ctx.item && ctx.conversation.screen !== "teams") throw new Error(`This conversation already works on ${ctx.item.kind} ${ctx.item.id}: a new workbook is made in a new conversation.`);
+    if (ctx.item && !manyItems(ctx)) throw new Error(`This conversation already works on ${ctx.item.kind} ${ctx.item.id}: a new workbook is made in a new conversation.`);
     const data = a.file_id ? (await readStoredFile(a.file_id.replace(/^file:/, ""))).data : undefined;
     const id = await createWorkbook(a.name, ctx.userId, data);
     adoptItem(ctx, { kind: "workbook", id });

@@ -3,7 +3,7 @@
  * buttons), the mascot dressed for the screen, and the composer (text, pictures and files).
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, DownloadIcon, EllipsisIcon, ExternalLinkIcon, FolderOpenIcon, HistoryIcon, Loader2Icon, MessageSquareTextIcon, PaperclipIcon, PanelLeftCloseIcon, PlusIcon, RefreshCwIcon, SquareIcon, ThumbsDownIcon, ThumbsUpIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, DownloadIcon, EllipsisIcon, HistoryIcon, Loader2Icon, MessageSquareTextIcon, PaperclipIcon, PanelLeftCloseIcon, PlusIcon, SquareIcon, ThumbsDownIcon, ThumbsUpIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import type { ChatItem, FileRef, ScreenId } from "@shared/types";
 import { Markdown } from "./markdown";
@@ -13,67 +13,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Mascot, outfitOf } from "@/features/mascot";
 import type { useChat } from "@/lib/chat";
 import { errorText, fileUrl } from "@/lib/api";
-import { keepFile, useChosenResources } from "@/lib/store";
-import { useRows, type ResourceRow } from "@/lib/db";
+import { keepFile } from "@/lib/store";
 import { useSettings } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 
 type Chat = ReturnType<typeof useChat>;
 type Assistant = Extract<ChatItem, { kind: "assistant" }>;
 
-const LABELS: Record<ScreenId, string> = { trainer: "Trainer", builder: "Builder", scientist: "Data Scientist", excel: "Excel", presenter: "Presenter", teams: "Messager" };
-
-/** The documents (SharePoint and Confluence documents of the library) given whole to the assistant: chosen per screen, several allowed. */
-export function ResourcesMenu({ screen, chosen: given, onChange }: { screen: string; chosen?: number[]; onChange?: (ids: number[]) => void }) {
-  const [local, setLocal] = useChosenResources(screen);
-  const chosen = given ?? local;
-  const setChosen = onChange ?? setLocal;
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const { rows } = useRows<ResourceRow>("resource", undefined, { limit: 1000 });
-  const all = rows ?? [];
-  const ids = chosen.filter((id) => all.some((r) => r.id === id));
-  const names = all.filter((r) => ids.includes(r.id)).map((r) => r.name);
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = all.filter((r) => words.every((w) => `${r.name} ${r.description ?? ""}`.toLowerCase().includes(w)));
-  return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
-        <button className="flex max-w-36 items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" title="Documents given whole to the assistant (it can also find the others in the library)">
-          <FolderOpenIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{names.length ? (names.length > 1 ? `${names.length} documents` : names[0]) : "Documents"}</span>
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-[70vh] w-80 overflow-y-auto">
-        <div className="px-2 py-1.5 text-[12px] text-muted-foreground">Documents of the library (SharePoint, Confluence) given whole to the assistant at the start of a conversation. It finds the others by itself.</div>
-        <div className="px-2 pb-1.5"><input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.stopPropagation()} placeholder="Search" className="input h-8 w-full text-[13px]" /></div>
-        {shown.map((r) => {
-          const on = ids.includes(r.id);
-          return (
-            <DropdownMenuItem key={r.id} onSelect={(e) => (e.preventDefault(), setChosen(on ? ids.filter((x) => x !== r.id) : [...ids, r.id]))}>
-              <span className={cn("flex size-4 shrink-0 items-center justify-center rounded border", on && "border-foreground bg-foreground text-background")}>{on && <CheckIcon className="size-3" />}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{r.name}</span>
-                {r.description && <span className="block truncate text-[11px] text-muted-foreground">{r.description}</span>}
-              </span>
-              {r.error && <span className="text-[11px] text-destructive" title={r.error}>!</span>}
-              <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Open it" className="text-muted-foreground hover:text-foreground">
-                <ExternalLinkIcon className="size-3.5" />
-              </a>
-            </DropdownMenuItem>
-          );
-        })}
-        {!all.length && <div className="px-2 py-1.5 text-[13px] text-muted-foreground">No document yet: add SharePoint or Confluence links in the Library.</div>}
-        {ids.length > 0 && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setChosen([])}><XIcon /> Choose none</DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
+const LABELS: Record<ScreenId, string> = { chat: "Chat", trainer: "Trainer", builder: "Builder", scientist: "Data Scientist", excel: "Excel", presenter: "Presenter", teams: "Messager" };
 
 /** The open conversation's feedback: thumbs, a comment, the JSON file. */
 function Feedback({ chat }: { chat: Chat }) {
@@ -130,7 +77,6 @@ export function ChatPanel({ chat, screen, placeholder, disabled, accept = "image
           <div className="truncate text-[14px] font-semibold">{LABELS[screen]}</div>
           <div className="truncate text-[12px] text-muted-foreground">{chat.conversation?.title ?? "New conversation"}</div>
         </div>
-        <ResourcesMenu screen={screen} />
         <Feedback chat={chat} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -183,7 +129,7 @@ export function ChatPanel({ chat, screen, placeholder, disabled, accept = "image
         {items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
             {mascot && <Mascot outfit={outfitOf(screen)} state="idle" size={110} />}
-            <div className="max-w-[300px] text-[13.5px] text-muted-foreground">{disabled ?? "Ask anything: I explore, ask you to confirm, then act."}</div>
+            <div className="max-w-[300px] text-[13.5px] text-muted-foreground">{disabled ?? (screen === "chat" ? "Ask anything: your data, documents, files and folders — what I show opens next to the chat." : "Ask anything: I explore, ask you to confirm, then act.")}</div>
             {!disabled && suggestions?.length ? (
               <div className="flex max-w-[340px] flex-col gap-1.5">
                 {suggestions.map((s) => (
@@ -284,6 +230,17 @@ const TOOL_NAMES: Record<string, string> = {
   read_page: "Read the page",
   write_page: "Wrote the page",
   read_context: "Read context pages",
+  show_tab: "Opened a tab",
+  close_tabs: "Arranged the tabs",
+  list_files: "Listed a folder",
+  read_file: "Read a file",
+  write_file: "Wrote a file",
+  open_file: "Opened a file",
+  attach_file: "Attached a file",
+  excel_outline: "Read the workbook",
+  read_excel: "Read cells",
+  edit_excel: "Changed the workbook",
+  undo_excel: "Undid a change",
 };
 
 function Steps({ tools }: { tools: Assistant["tools"] }) {
@@ -335,6 +292,17 @@ function AssistantMessage({ item, last, status, mascot, onAnswer, disabled }: { 
           </div>
         )}
         {item.ask && <Ask ask={item.ask} active={last && !disabled} onAnswer={onAnswer} />}
+        {item.files?.length ? (
+          <div className="flex flex-wrap gap-1.5">
+            {item.files.map((f) => (
+              <a key={f.id} href={fileUrl(f.id)} download={f.name} className="flex max-w-64 items-center gap-1.5 rounded-xl border bg-card px-2.5 py-1.5 text-[12.5px] hover:bg-muted" title={`Download ${f.name}`}>
+                <DownloadIcon className="size-3.5 shrink-0" />
+                <span className="truncate">{f.name}</span>
+                <span className="shrink-0 text-[11px] text-muted-foreground">{f.size > 1e6 ? `${(f.size / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1e3))} kB`}</span>
+              </a>
+            ))}
+          </div>
+        ) : null}
         {item.error && (
           <div className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12.5px] text-destructive">
             <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" /> {item.error}

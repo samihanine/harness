@@ -32,6 +32,7 @@ import { TABLES } from "./db/sql";
 import { addDataset, refreshDataset } from "./library/datasets";
 import { addReport, readReport } from "./library/reports";
 import { addResource, refreshResource } from "./library/resources";
+import { toMarkdown } from "./library/markdown";
 import { testConfluence } from "./library/confluence";
 import { convertOldReports, folderFiles, folderReport, folderReportPbix, insertFolderReport, newReportFiles, previewErrors, previewing, previewReport, pulledFiles, serverReportFromPbix, writeFolder } from "./folders/report";
 import { serverStore, type FileContent } from "./folders/store";
@@ -177,8 +178,8 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
       return json({ ...c, items: items.map((i) => (i.data ? JSON.parse(i.data) : { kind: i.role, text: i.text })) });
     }
     if (m === "PATCH") {
-      const b = (await req.json()) as { title?: string; rating?: string | null; comment?: string | null; view?: string | null };
-      for (const k of ["title", "rating", "comment", "view"] as const) if (k in b) run(`UPDATE conversation SET ${k} = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, b[k] ?? null, conv[1]);
+      const b = (await req.json()) as { title?: string; rating?: string | null; comment?: string | null; view?: string | null; tabs?: string | null };
+      for (const k of ["title", "rating", "comment", "view", "tabs"] as const) if (k in b) run(`UPDATE conversation SET ${k} = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, b[k] ?? null, conv[1]);
       return json({ ok: true });
     }
     if (m === "DELETE") return (run("DELETE FROM conversation WHERE id = ?", conv[1]), forgetConversation(conv[1]), json({ ok: true }));
@@ -191,6 +192,12 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
     if (file.size > 100 * 1024 * 1024) return fail("File larger than 100 MB", 413);
     const id = String(form.get("id") ?? "") || undefined;
     return json(await saveFile(new Uint8Array(await file.arrayBuffer()), (file as File).name ?? "file", file.type, id));
+  }
+  // A file of the app as markdown (the general chat's viewer: Word, PowerPoint, Excel, PDF…).
+  const asMarkdown = p.match(/^\/api\/files\/([\w-]+)\/markdown$/);
+  if (asMarkdown && m === "GET") {
+    const { ref, data } = await readStoredFile(asMarkdown[1]);
+    return new Response(await toMarkdown(ref.name, data), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "private, max-age=3600" } });
   }
   if (p.startsWith("/api/files/")) {
     const id = p.split("/")[3];
@@ -252,6 +259,14 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
   if (p === "/api/library/resources" && m === "POST") {
     const b = (await req.json()) as { url: string; description?: string; public?: boolean };
     return json({ ids: await addResource(b.url, b) });
+  }
+  // A document's markdown as the assistant reads it (one .md file).
+  const md = p.match(/^\/api\/library\/resources\/(\d+)\/markdown$/);
+  if (md && m === "GET") {
+    const r = row<{ name: string; markdown: string | null }>("SELECT name, markdown FROM resource WHERE id = ? AND (public = 1 OR owner_id = ?)", Number(md[1]), userId);
+    if (!r) return json({ error: "No such document." }, 404);
+    if (url.searchParams.has("inline")) return new Response(r.markdown ?? "", { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store" } });
+    return download(new TextEncoder().encode(r.markdown ?? ""), "text/markdown; charset=utf-8", `${r.name.replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[\\/:*?"<>|]+/g, " ").trim() || "document"}.md`);
   }
   const refresh = p.match(/^\/api\/library\/(dataset|report|resource)s\/(\d+)\/refresh$/);
   if (refresh && m === "POST") {

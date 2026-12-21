@@ -702,6 +702,8 @@ export const conversation = sqliteTable(
     resources: text("resources"),
     /** Elements it created (a Teams answer's documents), as "report:3, analysis:5": it may change them again. */
     created: text("created"),
+    /** The general chat's viewer: its tabs and the one shown (JSON, shared/tabs.ts), kept when it is opened again. */
+    tabs: text("tabs"),
     created_at: created(),
     updated_at: updated(),
   },

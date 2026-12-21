@@ -30,16 +30,18 @@ server/                 the Bun server (API, AI, Microsoft, SharePoint)
   pptx/                 reading an attached .pptx (ooxml.ts) and its pictures through OneDrive (render.ts)
   teams/                the Teams assistant: Graph chat calls (api.ts), the watching loop (bot.ts), the files people
                         send (attachments.ts), live labels (progress.ts)
-shared/                 types and formats used by both sides (chat events, slides and templates, links)
+shared/                 types and formats used by both sides (chat events, slides and templates, links, viewer tabs)
 src/
-  routes/               one file per screen (library.tsx: the tables in grids)
+  routes/               one file per screen (library.tsx: the tables in grids; chat.tsx: the general assistant)
   components/           Workspace, ChatPanel (resources menu), DataGrid, pickers, screen icons, shadcn ui/
-  features/             screen parts: powerbi (embed), folder (the user's report folders, Files tab), views (model,
-                        report structure, DAX), presenter, mascot
+  features/             screen parts: powerbi (embed), folder (the user's report folders, Files tab; computer.ts: the
+                        general chat's folders), chat (the viewer's tabs), workbook (a sheet), analysis (a table),
+                        views (model, report structure, DAX), presenter, mascot
   tools/                every tool of the AI, one file per tool (run on the server): db/ (sql, describe_tables,
                         undo, create_report), folder/ (the Builder's report files), browser/ (actions on the embedded
                         report), powerbi, presenter,
-                        analysis, excel (the Excel screen's workbook), teams
+                        analysis, excel (the Excel screen's workbook), chat (the viewer's tabs, files and computer
+                        folders), teams
   prompts/              every prompt
   skills/               the assistant's use cases (one markdown file each), put in the Teams system prompt
   lib/                  api, db (rows from the server, refreshed after each change), chat (SSE, runs per

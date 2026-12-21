@@ -1,7 +1,7 @@
 /** A new Builder report: a folder of PBIR files (one blank page) live-connected to a semantic model of the library. */
 import { z } from "zod";
 import { createServerReport, folderFiles, folderReport, previewReport } from "@server/folders/report";
-import { tool } from "../tool";
+import { manyItems, tool } from "../tool";
 import { adoptItem } from "./sql";
 
 export const createReport = tool({
@@ -11,7 +11,7 @@ export const createReport = tool({
   args: z.object({ name: z.string().trim().min(1).max(120), dataset_id: z.number().int() }),
   changes: true,
   async run(a, ctx) {
-    if (ctx.item && ctx.conversation.screen !== "teams") throw new Error(`This conversation already works on ${ctx.item.kind} ${ctx.item.id}: a new report is made in a new conversation.`);
+    if (ctx.item && !manyItems(ctx)) throw new Error(`This conversation already works on ${ctx.item.kind} ${ctx.item.id}: a new report is made in a new conversation.`);
     ctx.status("Making the report's folder…");
     const id = await createServerReport(a.name, { datasetId: a.dataset_id });
     adoptItem(ctx, { kind: "report", id });
