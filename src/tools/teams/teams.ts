@@ -6,7 +6,10 @@ import { z } from "zod";
 import { messageText, teamsApi } from "@server/teams/api";
 import { kindOf, readFile, type ReadOutput } from "@server/teams/attachments";
 import { EXPRESSIONS, gifKey, OUTFIT_NAMES, OUTFITS } from "@server/teams/moods";
-import { reportPicture, viewFilter } from "../powerbi/screenshot";
+import { kindOf as documentKind } from "@shared/files";
+import { cleanPath } from "@server/projects";
+import { reportPicture, which } from "../powerbi/screenshot";
+import { viewFilter } from "../powerbi/view-filter";
 import { base64, tool, type ToolContext } from "../tool";
 
 export const chatOf = (ctx: ToolContext) => {
@@ -42,7 +45,7 @@ const MAX_IMAGES = 16;
 export const readAttachment = tool({
   name: "read_attachment",
   description:
-    "Read the files and pictures sent in a message of the chat (by its id), all of them or the one named: a picture is shown as it is, a GIF as a few frames, an Excel workbook (.xlsx, .csv) as its sheets' cells (sheet, rows and from choose what to read: a long sheet is read by parts; to compute on the whole file use create_excel with message_id), a Power BI file (.pbix) as its pages, visuals and fields, a PowerPoint (.pptx) as its slides' texts and pictures (slides chooses which). Pictures pasted in the message itself are included.",
+    "Read the files and pictures sent in a message of the chat (by its id), all of them or the one named: a picture is shown as it is, a GIF as a few frames, an Excel workbook (.xlsx, .csv) as its sheets' cells (sheet, rows and from choose what to read: a long sheet is read by parts; to compute on the whole file: import_message_file, then query_files), a Power BI file (.pbix) as its pages, visuals and fields, a PowerPoint (.pptx) as its slides' texts and pictures (slides chooses which). Pictures pasted in the message itself are included.",
   args: z.object({ message_id: z.string(), filename: z.string().optional(), sheet: z.string().optional(), rows: z.number().int().min(1).max(500).optional(), from: z.number().int().min(1).optional().describe("First row to show (default 1): read a big sheet by parts, 500 rows at most per call."), slides: z.array(z.number().int().min(1)).max(10).optional() }),
   async run(a, ctx) {
     const api = teamsApi();
@@ -73,12 +76,12 @@ export const readAttachment = tool({
 
 export const sendReportPicture = tool({
   name: "send_report_picture",
-  description: "Take a picture of a page (or one visual) of a report and send it with your answer; a Builder report's .pbix goes with it. Use it for a table, a chart or any other visual, once it is built (the picture waits for the last change to be written).",
-  args: z.object({ report_id: z.number().int(), page: z.string().optional(), visual: z.string().optional(), filters: z.array(viewFilter).optional() }),
+  description: "Take a picture of a page (or one visual) of a report and send it with your answer; a report folder's .pbix goes with it. Use it for a table, a chart or any other visual, once it is built (the picture waits for the last change to be written).",
+  args: z.object({ ...which, page: z.string().optional(), visual: z.string().optional(), filters: z.array(viewFilter).optional() }),
   async run(a, ctx) {
     const { r, shot } = await reportPicture(ctx, a);
     // A visual answered as a picture comes with the report's file (the .pbix of the report built for it).
-    if (r.kind === "pbix" && r.owner_id === ctx.userId) ctx.effect("attachment", { kind: "report", id: r.id });
+    if (a.report && r.kind === "pbix" && documentKind(cleanPath(a.report), true) === "builder") ctx.effect("attachment", { projectId: ctx.project.id, path: cleanPath(a.report) });
     ctx.effect("image", { name: `${shot.page.displayName.replace(/[\\/:*?"<>|]/g, "_")}.png`, mediaType: "image/png", data: base64(shot.png) });
     return { text: `The picture of page "${shot.page.displayName}" is sent with your answer. Visuals: ${shot.visuals.map((v) => `${v.type} "${v.title ?? ""}"`).join(", ")}.${shot.notDrawn.length ? ` NOT DRAWN: ${shot.notDrawn.map((v) => `${v.type} "${v.title ?? ""}"`).join(", ")}: fix them and take it again.` : ""}`, images: [{ mediaType: "image/png", data: base64(shot.png) }] };
   },

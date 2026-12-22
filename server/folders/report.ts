@@ -6,10 +6,8 @@
  * is written back into the folder. New folders (a new report, a Teams assistant's) start from a blank page.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { asUser, currentUserId, row, rows, run } from "../db";
+import { basename } from "node:path";
+import { currentUserId, row, run } from "../db";
 import { pbi } from "../ms/api";
 import { forgetReport } from "../capture/browser";
 import { anyReportDefinition, decode, partText, type Part } from "../pbi/definitions";
@@ -17,27 +15,28 @@ import { blankPbix, folderPbix, importPbix, pbixParts, withServiceModelId } from
 import { isLegacy, legacyToPbir } from "../pbi/legacy";
 import { addDataset, datasetByPbi, datasetRow, type DatasetRow } from "../library/datasets";
 import { reportRow, type ReportRow } from "../library/reports";
-import { DATA_DIR } from "../settings";
-import { browserStore, isText, partsOf, remember, SERVER_FOLDERS, serverStore, snapshot, type FileContent, type FolderStore } from "./store";
+import { folderStore, isText, partsOf, remember, snapshot, type FileContent } from "./store";
 
-export type FolderReport = ReportRow & { folder: string | null; folder_place: "browser" | "server" | null };
-type Browser = (action: string, args?: Record<string, unknown>) => Promise<unknown>;
-
+export type FolderReport = ReportRow & { folder: string };
 /** The name of a Builder report's private copy in My workspace (one per report row). */
 export const importName = (name: string, reportId: number) => `[Assistant] ${name.replace(/\.pbix$/i, "").slice(0, 80)} · ${reportId}`;
 
 export const folderReport = (id: number) => reportRow(id) as FolderReport | undefined;
 
-/** A report's folder: on the server, or the user's through the Builder screen (`browser`: the screen's actions). */
-export function storeOf(r: FolderReport, browser?: Browser): FolderStore {
-  if (r.folder_place === "server" && r.folder) return serverStore(r.folder);
-  if (r.folder_place !== "browser") throw new Error(`Report ${r.id} "${r.name}" has no folder.`);
-  if (!browser) throw new Error(`Report ${r.id} "${r.name}" is a folder on the user's computer: it is changed from the Builder screen only.`);
-  return browserStore(browser, r.id);
+/**
+ * The row behind a report folder (its preview's ids in Power BI, its model): found by the folder's path, made at the
+ * first look.
+ */
+export function reportOfFolder(folder: string): FolderReport {
+  const name = basename(folder).replace(/\.Report$/i, "") || "Report";
+  const known = row<FolderReport>("SELECT * FROM report WHERE kind = 'pbix' AND folder = ? AND owner_id = ?", folder, currentUserId());
+  if (known) return known;
+  const { id } = row<{ id: number }>("INSERT INTO report (name, kind, detail, format, live, owner_id, public, folder) VALUES (?, 'pbix', 'definition', 'PBIR', 1, ?, 0, ?) RETURNING id", name, currentUserId(), folder)!;
+  return folderReport(id)!;
 }
 
 /** Every file of the report's folder (only those changed since the last look are read). */
-export const folderFiles = (r: FolderReport, browser?: Browser) => snapshot(r.id, storeOf(r, browser));
+export const folderFiles = (r: FolderReport) => snapshot(r.id, folderStore(r.folder));
 
 /* ---------------------------------------- The model ---------------------------------------- */
 
@@ -205,39 +204,6 @@ const pretty = (text: string) => {
   }
 };
 
-/** A report row for a folder (its preview is made at the first look). */
-export function insertFolderReport(name: string, o: { folder: string; place: "browser" | "server"; datasetId?: number | null; description?: string }) {
-  return row<{ id: number }>(
-    "INSERT INTO report (name, description, kind, detail, format, live, owner_id, public, folder, folder_place, dataset_id) VALUES (?, ?, 'pbix', 'definition', 'PBIR', 1, ?, 0, ?, ?, ?) RETURNING id",
-    name, o.description ?? null, currentUserId(), o.folder, o.place, o.datasetId ?? null,
-  )!.id;
-}
-
-/** A report made on the server (a Teams assistant's): a folder of its own under .local/folders/<id>/. */
-export async function createServerReport(name: string, o: { datasetId?: number; files?: FileContent[]; description?: string }) {
-  const d = o.datasetId ? datasetRow(o.datasetId) : undefined;
-  if (o.datasetId && (!d || !(d.public || d.owner_id === currentUserId()))) throw new Error(`No semantic model ${o.datasetId}.`);
-  const made = o.files ? { folder: `${safeName(name)}.Report`, files: o.files, pbip: undefined } : await newReportFiles(name, d!);
-  const id = insertFolderReport(name, { folder: "", place: "server", datasetId: d?.id ?? null, description: o.description });
-  const root = join(SERVER_FOLDERS, String(id));
-  const dir = join(root, made.folder);
-  await serverStore(dir).write(made.files);
-  if (made.pbip) await writeFile(join(root, made.pbip.path), made.pbip.text!);
-  run("UPDATE report SET folder = ? WHERE id = ?", dir, id);
-  return id;
-}
-
-/** A .pbix (sent in a chat) as a report on the server: its definition as PBIR files (the old format converted). */
-export async function serverReportFromPbix(data: Uint8Array, name: string, status?: (label: string) => void) {
-  const files = await pbixFolderFiles(data);
-  const pbiId = modelOfPbir(files.find((f) => f.path === "definition.pbir")?.text).pbiId;
-  const d = pbiId ? (datasetByPbi(pbiId) ?? datasetRow(await addDataset("", { ref: { id: pbiId }, public: false }).catch(() => 0))) : undefined;
-  const id = await createServerReport(name, { files, datasetId: d?.id });
-  const r = folderReport(id)!;
-  await previewReport(id, await folderFiles(r), status).catch(() => undefined);
-  return id;
-}
-
 /** A .pbix's report as the files of a .Report folder (PBIR; the old format converted), with its connection as definition.pbir. */
 export async function pbixFolderFiles(data: Uint8Array): Promise<FileContent[]> {
   let parts = await pbixParts(data);
@@ -254,29 +220,13 @@ export async function pbixFolderFiles(data: Uint8Array): Promise<FileContent[]> 
   ];
 }
 
-/** The old Builder reports (a .pbix kept on the server, their definition as rows) made folders on the server, once. */
-export async function convertOldReports() {
-  const old = rows<{ id: number; name: string; owner_id: number | null }>("SELECT id, name, owner_id FROM report WHERE kind = 'pbix' AND folder IS NULL");
-  for (const r of old) {
-    const file = join(DATA_DIR, "pbix", `${r.id}.pbix`);
-    if (!existsSync(file)) continue;
-    if (!r.owner_id) continue;
-    try {
-      const files = await asUser(r.owner_id, () => pbixFolderFiles(new Uint8Array(readFileSync(file))));
-      const dir = join(SERVER_FOLDERS, String(r.id), `${safeName(r.name)}.Report`);
-      await mkdir(dir, { recursive: true });
-      await serverStore(dir).write(files);
-      run("UPDATE report SET folder = ?, folder_place = 'server', format = 'PBIR' WHERE id = ?", dir, r.id);
-      for (const t of ["page", "bookmark", "report_measure", "filter", "report_part"]) run(`DELETE FROM ${t} WHERE report_id = ?`, r.id);
-    } catch (e) {
-      console.warn(`Builder report ${r.id} could not be made a folder: ${e instanceof Error ? e.message : e}`);
-    }
-  }
-}
-
 /** Files the server wrote in the folder (kept in the snapshot: not read again). */
-export async function writeFolder(r: FolderReport, store: FolderStore, files: FileContent[], removed: string[] = []) {
+export async function writeFolder(r: FolderReport, files: FileContent[], removed: string[] = []) {
+  const store = folderStore(r.folder);
   if (files.length) await store.write(files);
   if (removed.length) await store.remove(removed);
   remember(r.id, files, removed);
 }
+
+/** Files written as a new report folder. */
+export const writeNewFolder = (dir: string, files: FileContent[]) => folderStore(dir).write(files);

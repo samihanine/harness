@@ -1,24 +1,27 @@
-/** A workbook's sheet as the server reads it from the file (the Excel screen, the general chat's viewer). */
+/** A workbook's sheet as the server reads it from the file (an .xlsx of the project). */
 import { useEffect, useState } from "react";
 import { Loader2Icon } from "lucide-react";
 import { ErrorBox } from "@/components/common";
 import { errorText, get } from "@/lib/api";
+import { at } from "@/lib/projects";
 import { cn } from "@/lib/utils";
 
 type Cell = { v: string; s?: Record<string, string | number>; span?: [number, number] } | null;
 export type View = { name: string; sheets: { name: string; hidden: boolean; color?: string }[]; rows: { n: number; height?: number; cells: Cell[] }[]; columns: { name: string; width: number }[]; frozen?: { rows: number; columns: number }; more: { rows: number; columns: number } };
 
 /** A sheet's first rows and columns, as the server reads them from the file (values as formatted). */
-export function SheetGrid({ workbook, sheet, version, onSheets }: { workbook: number; sheet?: string; version: number; onSheets: (v: View) => void }) {
+export function SheetGrid({ project, path, sheet, version, onView }: { project: number; path: string; sheet?: string; version?: string; onView: (v: View) => void }) {
   const [view, setView] = useState<View>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
   useEffect(() => {
     setLoading(true);
-    get<View>(`/workbooks/${workbook}/view${sheet ? `?sheet=${encodeURIComponent(sheet)}` : ""}`)
-      .then((v) => (setView(v), setError(undefined), onSheets(v)), (e) => setError(errorText(e)))
+    get<View>(at(project, "sheet", path, { sheet }))
+      // A sheet that is gone (renamed, removed): the first one.
+      .catch((e) => (sheet ? get<View>(at(project, "sheet", path)) : Promise.reject(e)))
+      .then((v) => (setView(v), setError(undefined), onView(v)), (e) => setError(errorText(e)))
       .finally(() => setLoading(false));
-  }, [workbook, sheet, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project, path, sheet, version]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <div className="p-5"><ErrorBox>{error}</ErrorBox></div>;
   if (!view) return <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2Icon className="size-5 animate-spin" /></div>;
   const frozenRows = view.frozen?.rows ?? 0;

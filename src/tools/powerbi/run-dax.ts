@@ -10,7 +10,7 @@ export const runDax = tool({
     "Run a DAX query (EVALUATE …, DEFINE allowed: try a new measure with DEFINE MEASURE) on a semantic model to get figures, check values or explore the data. Prefer SUMMARIZECOLUMNS / aggregations to whole tables; rows are cut at the app's limit. Exact names only: read them in model_column / measure first (sql).",
   args: z.object({
     query: z.string().describe("A DAX query starting with EVALUATE or DEFINE."),
-    dataset_id: z.number().int().optional().describe("dataset.id (default: the conversation's only model)."),
+    dataset_id: z.number().int().optional().describe("dataset.id (a report's model: report.dataset_id)."),
     rows: z.number().int().min(1).max(500).optional().describe("Rows shown (default 80)."),
     full: z.boolean().optional().describe("Long text cells in full (up to 12,000 characters each)."),
   }),

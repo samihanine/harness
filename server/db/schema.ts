@@ -1,8 +1,7 @@
 /**
- * The app's state, in one SQLite database (.local/assistant.db), with drizzle. Everything the screens work on is
- * here as typed rows: the library (semantic models, reports, layouts, resources), each user's work (Builder reports,
- * presentations, analyses, Teams assistants), the conversations. Files (.pbix, .pptx, .xlsx, PDF) are generated from
- * these rows. The AI reads and writes them in SQL (server/db/sql.ts): column names are its vocabulary, so they say
+ * The app's state, in one SQLite database (.local/assistant-v4.db), with drizzle. Everything the screens work on is
+ * here as typed rows: the library (semantic models, reports, layouts, resources), the projects (folders of files:
+ * the user's work is in their files, not here), the Teams assistants, the conversations. The AI reads and writes them in SQL (server/db/sql.ts): column names are its vocabulary, so they say
  * plainly what they hold. Descriptions given to the AI: src/prompts/tables.ts.
  *
  * Visibility: rows with `owner_id` belong to a user; library items with `public` = 1 are seen (read only) by everyone.
@@ -182,9 +181,8 @@ export const report = sqliteTable(
     file_id: text("file_id"),
     live: flag("live"),
     theme: text("theme"),
-    /** Builder: the report's PBIR folder — its name on the user's computer (`folder_place` "browser": the screen holds the access), or its path on the server ("server": made by a Teams assistant). */
+    /** Builder: the absolute path of the report's PBIR folder (a project's .Report folder); this row only holds its preview in Power BI. */
     folder: text("folder"),
-    folder_place: text("folder_place"),
     owner_id: owner(),
     public: flag("public").notNull().default(true),
     refreshed_at: text("refreshed_at"),
@@ -382,117 +380,7 @@ export const report_measure = sqliteTable(
   (t) => [index("report_measure_report").on(t.report_id), check("report_measure_type", oneOf("data_type", ["number", "text"]))],
 );
 
-/* --------------------------------- What the user sees (state) --------------------------------- */
-
-/** The view of a report in a conversation (Trainer): its page, its slicers and filters. The screen applies a change. */
-export const report_state = sqliteTable("report_state", {
-  conversation_id: text("conversation_id").primaryKey().references(() => conversation.id, { onDelete: "cascade" }),
-  report_id: integer("report_id").references(() => report.id, { onDelete: "cascade" }),
-  page_name: text("page_name"),
-  /** The whole view as Power BI keeps it (a bookmark state): never written by the AI. */
-  bookmark: text("bookmark"),
-  updated_at: updated(),
-});
-
-/** A slicer's selection (`visual_name` set) or a report / page filter (`scope`) of a conversation's view. */
-export const report_state_filter = sqliteTable(
-  "report_state_filter",
-  {
-    id: id(),
-    conversation_id: text("conversation_id").notNull().references(() => conversation.id, { onDelete: "cascade" }),
-    /** "slicer", "page" or "report". */
-    scope: text("scope").notNull(),
-    visual_name: text("visual_name"),
-    field: text("field").notNull(),
-    operator: text("operator").notNull().default("in"),
-    values: list("values"),
-  },
-  (t) => [index("report_state_filter_conversation").on(t.conversation_id), check("report_state_filter_scope", oneOf("scope", ["slicer", "page", "report"]))],
-);
-
-/** The presentation and slide a conversation looks at (Presenter). */
-export const presentation_state = sqliteTable("presentation_state", {
-  conversation_id: text("conversation_id").primaryKey().references(() => conversation.id, { onDelete: "cascade" }),
-  presentation_id: integer("presentation_id").references(() => presentation.id, { onDelete: "cascade" }),
-  slide_id: integer("slide_id").references(() => slide.id, { onDelete: "set null" }),
-  layout_id: integer("layout_id").references(() => layout.id, { onDelete: "set null" }),
-});
-
-/** The analysis and table a conversation looks at (Data Scientist). */
-export const analysis_state = sqliteTable("analysis_state", {
-  conversation_id: text("conversation_id").primaryKey().references(() => conversation.id, { onDelete: "cascade" }),
-  analysis_id: integer("analysis_id").references(() => analysis.id, { onDelete: "cascade" }),
-  table_id: integer("table_id").references(() => analysis_table.id, { onDelete: "set null" }),
-});
-
-/* ------------------------------------ Presentations (PPTX) ------------------------------------ */
-
-export const presentation = sqliteTable("presentation", {
-  id: id(),
-  title: text("title").notNull(),
-  description: text("description"),
-  owner_id: owner(),
-  created_at: created(),
-  updated_at: updated(),
-});
-
-/**
- * A slide: its layout and its content in markdown — `# Title`, `## Subtitle`, text and bullets, `![](picture)`, a table,
- * items (`**Value** label`, or `### Heading` sections), Power BI links filling the layout's powerbi slot, notes after
- * `Notes:`. Power BI visuals placed freely, each with its own page and filters: slide_visual.
- */
-export const slide = sqliteTable(
-  "slide",
-  {
-    id: id(),
-    presentation_id: integer("presentation_id").notNull().references(() => presentation.id, { onDelete: "cascade" }),
-    position: integer("position").notNull().default(0),
-    layout_id: integer("layout_id").references(() => layout.id, { onDelete: "set null" }),
-    markdown: text("markdown").notNull().default(""),
-    /** `key: value` lines of the slide (the layout's own fields: tone, label…), one per line. */
-    fields: text("fields"),
-    hidden: flag("hidden").notNull().default(false),
-  },
-  (t) => [index("slide_presentation").on(t.presentation_id)],
-);
-
-/**
- * A Power BI view on a slide: a report's page or one visual, at a place in inches (slide 13.333 × 7.5), or filling a
- * slot of the layout (`slot`, e.g. "powerbi"). Each has its own filters (slide_visual_filter): several views of
- * different pages and filters on one slide.
- */
-export const slide_visual = sqliteTable(
-  "slide_visual",
-  {
-    id: id(),
-    presentation_id: integer("presentation_id").notNull().references(() => presentation.id, { onDelete: "cascade" }),
-    slide_id: integer("slide_id").notNull().references(() => slide.id, { onDelete: "cascade" }),
-    report_id: integer("report_id").notNull().references(() => report.id, { onDelete: "cascade" }),
-    page_name: text("page_name"),
-    /** A visual of the page (its name); empty: the whole page. */
-    visual_name: text("visual_name"),
-    slot: text("slot"),
-    x: real("x"),
-    y: real("y"),
-    w: real("w"),
-    h: real("h"),
-    position: integer("position").notNull().default(0),
-  },
-  (t) => [index("slide_visual_slide").on(t.slide_id)],
-);
-
-export const slide_visual_filter = sqliteTable(
-  "slide_visual_filter",
-  {
-    id: id(),
-    presentation_id: integer("presentation_id").notNull().references(() => presentation.id, { onDelete: "cascade" }),
-    slide_visual_id: integer("slide_visual_id").notNull().references(() => slide_visual.id, { onDelete: "cascade" }),
-    field: text("field").notNull(),
-    operator: text("operator").notNull().default("in"),
-    values: list("values"),
-  },
-  (t) => [index("slide_visual_filter_visual").on(t.slide_visual_id)],
-);
+/* ------------------------------------ Slide layouts ------------------------------------ */
 
 /** A slide layout (the look): elements placed in inches, bound to the content's slots. */
 export const layout = sqliteTable("layout", {
@@ -509,8 +397,6 @@ export const layout = sqliteTable("layout", {
   builtin: flag("builtin").notNull().default(false),
   owner_id: owner(),
   public: flag("public").notNull().default(true),
-  /** The presentation it was made for (shown first there); none for the shared ones. */
-  presentation_id: integer("presentation_id").references(() => presentation.id, { onDelete: "set null" }),
   created_at: created(),
 });
 
@@ -551,133 +437,59 @@ export const layout_element = sqliteTable(
   (t) => [index("layout_element_layout").on(t.layout_id), check("layout_element_type", oneOf("type", ["text", "shape", "image", "powerbi", "view", "table", "items"]))],
 );
 
-/* ------------------------------------ Workbooks (Excel screen) ------------------------------------ */
+/* ------------------------------------ Projects ------------------------------------ */
 
 /**
- * An Excel workbook the user uploaded (or the assistant made), changed freely by the assistant (data, structure,
- * formats): the file itself is kept on the server (.local/workbooks/<id>/), with its earlier versions for undo.
+ * A project: a folder of the computer (chosen by the user, or made in .local/projects) whose files the conversations
+ * work on. `kind`: "project"; "scratch" (the folder of a conversation without a project, never listed); "teams" (a
+ * Teams assistant's). `managed`: the app made the folder (removed with the project); a folder of the user never is.
  */
-export const workbook = sqliteTable("workbook", {
-  id: id(),
-  name: text("name").notNull(),
-  description: text("description"),
-  /** Its sheets' names, in order (JSON), as of the last change. */
-  sheets: text("sheets"),
-  size: integer("size"),
-  /** Each change makes a new version (the screen shows it again; undo goes back one). */
-  version: integer("version").notNull().default(0),
-  owner_id: owner(),
-  created_at: created(),
-  updated_at: updated(),
-});
-
-/* ------------------------------------ Analyses (XLSX) ------------------------------------ */
-
-export const analysis = sqliteTable("analysis", {
-  id: id(),
-  title: text("title").notNull(),
-  description: text("description"),
-  owner_id: owner(),
-  created_at: created(),
-  updated_at: updated(),
-});
-
-/** What an analysis's tables are computed from: a semantic model, or an uploaded Excel / CSV sheet (a SQL table `raw_table`). */
-export const source = sqliteTable(
-  "source",
+export const project = sqliteTable(
+  "project",
   {
     id: id(),
-    analysis_id: integer("analysis_id").notNull().references(() => analysis.id, { onDelete: "cascade" }),
-    type: text("type").notNull(),
+    owner_id: owner(),
     name: text("name").notNull(),
-    dataset_id: integer("dataset_id").references(() => dataset.id, { onDelete: "cascade" }),
-    file_id: text("file_id"),
-    sheet: text("sheet"),
-    raw_table: text("raw_table"),
-    row_count: integer("row_count"),
-    /** The raw table's columns and their types (name type, comma separated). */
-    columns: text("columns"),
+    /** The folder's absolute path. */
+    path: text("path").notNull(),
+    kind: text("kind").notNull().default("project"),
+    managed: flag("managed").notNull().default(true),
+    /** Given to the assistant in each conversation of the project. */
+    instructions: text("instructions"),
+    /** Library items put first for the assistant, as "report:12, dataset:3, resource:8". */
+    favorites: text("favorites"),
+    pinned: flag("pinned").notNull().default(false),
+    created_at: created(),
+    updated_at: updated(),
   },
-  (t) => [index("source_analysis").on(t.analysis_id), check("source_type", oneOf("type", ["semantic_model", "raw_data"]))],
+  (t) => [index("project_owner").on(t.owner_id), check("project_kind", oneOf("kind", ["project", "scratch", "teams"]))],
 );
 
-/**
- * A table of an analysis, computed from its source: its columns (analysis_column) grouped and summed like a Power BI
- * table, its filters, its sort and its first rows (`top`). `query`: a DAX query (model) or SELECT (raw data) used
- * instead of the columns, for what they cannot say.
- */
-export const analysis_table = sqliteTable(
-  "analysis_table",
+/** A change of a project's files (one tool call, a script, a save on the screen): what undo takes back. */
+export const revision = sqliteTable(
+  "revision",
   {
     id: id(),
-    analysis_id: integer("analysis_id").notNull().references(() => analysis.id, { onDelete: "cascade" }),
-    source_id: integer("source_id").references(() => source.id, { onDelete: "set null" }),
-    name: text("name").notNull(),
-    position: integer("position").notNull().default(0),
-    description: text("description"),
-    /** Its sort: a column's name and a direction, e.g. "Revenue desc". */
-    sort: text("sort"),
-    top: integer("top"),
-    totals: flag("totals").notNull().default(true),
-    query: text("query"),
+    project_id: integer("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+    conversation_id: text("conversation_id"),
+    /** Who made it and how, e.g. "edit_excel Budget.xlsx" or "You". */
+    label: text("label").notNull(),
+    undone: flag("undone").notNull().default(false),
+    created_at: created(),
   },
-  (t) => [index("analysis_table_analysis").on(t.analysis_id)],
+  (t) => [index("revision_project").on(t.project_id)],
 );
 
-/**
- * A column of an analysis table. `kind`: "group" (rows: a model column 'Date'[Year], or a raw column) or "value" (a
- * measure [Revenue], an aggregated column Sum('Sales'[Amount]) — on raw data a SQL aggregate sum("Amount") —, or a
- * DAX / SQL expression). `format`: "#,0", "0.0%", "yyyy-mm-dd"…
- */
-export const analysis_column = sqliteTable(
-  "analysis_column",
+/** A file of a change: its content before and after (hashes of .local/versions; none: it did not exist). */
+export const revision_file = sqliteTable(
+  "revision_file",
   {
-    id: id(),
-    analysis_id: integer("analysis_id").notNull().references(() => analysis.id, { onDelete: "cascade" }),
-    table_id: integer("table_id").notNull().references(() => analysis_table.id, { onDelete: "cascade" }),
-    name: text("name").notNull(),
-    position: integer("position").notNull().default(0),
-    kind: text("kind").notNull().default("group"),
-    expression: text("expression").notNull(),
-    format: text("format"),
-    width: real("width"),
+    revision_id: integer("revision_id").notNull().references(() => revision.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    before: text("before"),
+    after: text("after"),
   },
-  (t) => [index("analysis_column_table").on(t.table_id), check("analysis_column_kind", oneOf("kind", ["group", "value"]))],
-);
-
-/** A filter of an analysis table (as filter: field, operator, values). */
-export const analysis_filter = sqliteTable(
-  "analysis_filter",
-  {
-    id: id(),
-    analysis_id: integer("analysis_id").notNull().references(() => analysis.id, { onDelete: "cascade" }),
-    table_id: integer("table_id").notNull().references(() => analysis_table.id, { onDelete: "cascade" }),
-    field: text("field").notNull(),
-    operator: text("operator").notNull().default("in"),
-    values: list("values"),
-  },
-  (t) => [index("analysis_filter_table").on(t.table_id)],
-);
-
-/**
- * A conditional format of a column: `rule` "greater", "less", "between", "equal", "text" (contains), "color_scale",
- * "data_bar"; `value1` / `value2` its limits; the look: fill, font_color, bold.
- */
-export const analysis_format = sqliteTable(
-  "analysis_format",
-  {
-    id: id(),
-    analysis_id: integer("analysis_id").notNull().references(() => analysis.id, { onDelete: "cascade" }),
-    table_id: integer("table_id").notNull().references(() => analysis_table.id, { onDelete: "cascade" }),
-    column_name: text("column_name").notNull(),
-    rule: text("rule").notNull(),
-    value1: text("value1"),
-    value2: text("value2"),
-    fill: text("fill"),
-    font_color: text("font_color"),
-    bold: flag("bold"),
-  },
-  (t) => [check("analysis_format_rule", oneOf("rule", ["greater", "less", "between", "equal", "text", "color_scale", "data_bar"]))],
+  (t) => [primaryKey({ columns: [t.revision_id, t.path] })],
 );
 
 /* ------------------------------------ Conversations ------------------------------------ */
@@ -687,27 +499,24 @@ export const conversation = sqliteTable(
   {
     id: text("id").primaryKey(),
     owner_id: owner(),
+    /** "chat", or "teams" (an answer in a Teams chat, not listed). */
     screen: text("screen").notNull(),
-    /** What it is about: "report", "presentation", "analysis", "messenger" and its id. */
-    item_kind: text("item_kind"),
-    item_id: text("item_id"),
+    /** Its folder: a project's, or its own ("scratch"). */
+    project_id: integer("project_id").references(() => project.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
+    pinned: flag("pinned").notNull().default(false),
     rating: text("rating"),
     comment: text("comment"),
-    /** The report's view when it last answered (a bookmark state), shown again when it is opened. */
-    view: text("view"),
-    /** Library items it may read but not change (inspiration), as "report:12, presentation:3" (Builder references…). */
-    inspirations: text("inspirations"),
-    /** Resources chosen in the chat (ids, comma separated): given whole at its start. */
+    /** Resources chosen for a Teams assistant (ids, comma separated). */
     resources: text("resources"),
-    /** Elements it created (a Teams answer's documents), as "report:3, analysis:5": it may change them again. */
-    created: text("created"),
-    /** The general chat's viewer: its tabs and the one shown (JSON, shared/tabs.ts), kept when it is opened again. */
+    /** The files open next to the chat and the one shown (JSON, shared/tabs.ts). */
     tabs: text("tabs"),
+    /** Claude Code's session (resumed at the next message, also after a restart of the server). */
+    claude_session: text("claude_session"),
     created_at: created(),
     updated_at: updated(),
   },
-  (t) => [index("conversation_owner").on(t.owner_id)],
+  (t) => [index("conversation_owner").on(t.owner_id), index("conversation_project").on(t.project_id)],
 );
 
 /** A message of a conversation: the user's, or the assistant's with its tool steps and questions (`data`, JSON). */
@@ -777,6 +586,8 @@ export const messenger = sqliteTable("messenger", {
   mode: text("mode").notNull().default("all"),
   /** "all" (anyone in the chat) or "self" (only its owner's messages). */
   audience: text("audience").notNull().default("all"),
+  /** Its folder (.local/projects): where it makes its files. */
+  project_id: integer("project_id").references(() => project.id, { onDelete: "set null" }),
   max_per_hour: integer("max_per_hour").notNull().default(20),
   check_seconds: integer("check_seconds").notNull().default(8),
   can_dax: flag("can_dax").notNull().default(true),

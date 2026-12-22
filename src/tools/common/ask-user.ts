@@ -18,7 +18,6 @@ export const askUser = tool({
     ) as unknown as z.ZodArray<z.ZodObject<{ question: z.ZodString; options: z.ZodArray<z.ZodString>; multiple: z.ZodOptional<z.ZodBoolean> }>>,
   }),
   async run(args, ctx) {
-    ctx.conversation.scratch.askedPending = true;
     ctx.effect("ask", args);
     return "The questions are shown to the user. Stop now: the answer comes with the next message.";
   },

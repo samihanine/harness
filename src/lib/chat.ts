@@ -1,35 +1,66 @@
 /**
- * A screen's chat with its agent (the server runs it): the message goes to POST /api/chat with the screen's element
- * and what the user chose (scope), the answer streams back as events — text, tool steps, questions with buttons,
- * effects on the screen (an element created, a report to reload) and browser actions the server asks for (the
- * embedded report is here), answered at once. Conversations and their messages are kept in the server's database;
- * the open one is in the address (?c=…), so each tab has its own. Each conversation runs on its own: another can be
- * started or opened while one is answering. A conversation keeps the report's view (page, filters) of its last
- * answer and shows it again when it is opened.
+ * The chat with the agent (the server runs it): the message goes to POST /api/chat with the open tabs, the answer
+ * streams back as events — text, tool steps, questions with buttons, approvals asked (a script to run, files to
+ * delete), effects on the screen (files changed, a tab to open) and browser actions the server asks for (the embedded
+ * reports are here), answered at once. Conversations and their messages are kept in the server's database; the open one
+ * is in the address (?c=…). Each runs on its own: another can be started or opened while one is answering.
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ChatEvent, ChatItem, ChatScope, FileRef, ItemRef, ScreenId } from "@shared/types";
-import { download, errorText, get, patch, post } from "./api";
+import type { Approval, ChatEvent, ChatItem, FileRef } from "@shared/types";
+import { closeTab, emptyViewer, movedTabs, openTab, type FileTab, type Viewer } from "@shared/tabs";
 import { describeError } from "@/tools/browser/report-actions";
-import { ensureFiles, readLocal, writeLocal } from "./store";
-import { useScreenSearch } from "./params";
+import { api, download, errorText, get, patch, post } from "./api";
+import { ensureFiles } from "./store";
 import { dbChanged } from "./db";
+import { projectsChanged, useProjectsVersion } from "./projects";
 
 export type BrowserActions = Record<string, (args: any) => Promise<unknown>>;
 type Assistant = Extract<ChatItem, { kind: "assistant" }>;
-export type ConversationRow = { id: string; screen: ScreenId; item_kind: string | null; item_id: string | null; title: string; rating: "up" | "down" | null; comment: string | null; resources: string | null; inspirations: string | null; created_at: string; updated_at: string };
-type Conversation = ConversationRow & { items: ChatItem[] };
+export type ConversationRow = { id: string; title: string; pinned: number; rating: "up" | "down" | null; comment: string | null; project_id: number | null; project: string | null; project_kind: "project" | "scratch" | null; created_at: string; updated_at: string };
 
 /* ------------------- Conversations (the server's) and runs (this tab's) ------------------- */
 
-type Run = { abort: AbortController; status?: string };
+type Run = { abort: AbortController; status?: string; approval?: { callId: string; approval: Approval } };
 const runs = new Map<string, Run>();
-/** Messages of the conversations opened here (a running one: as it streams). */
+/** What is known here of the conversations opened: messages (a running one: as it streams), tabs. */
 const messages = new Map<string, ChatItem[]>();
+const viewers = new Map<string, Viewer>();
+/** Conversations the server has a row of (a new one has none before its first message or file). */
+const saved = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
 const changed = () => (version++, listeners.forEach((l) => l()));
-const useVersion = () => useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), () => version);
+export const useChatVersion = () => useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), () => version);
+export const isRunning = (id: string) => runs.has(id);
+/** A conversation waiting for the user's go-ahead (seen in the sidebar). */
+export const isWaiting = (id: string) => !!runs.get(id)?.approval;
+
+/** The user's conversations, the pinned first then the latest (`project`: that project's). */
+export function useConversations(project?: number) {
+  const v = useProjectsVersion();
+  const [list, setList] = useState<ConversationRow[]>();
+  useEffect(() => void get<ConversationRow[]>(`/conversations${project ? `?project=${project}` : ""}`).then(setList, () => setList((l) => l ?? [])), [v, project]);
+  return list;
+}
+
+export async function deleteConversation(id: string) {
+  runs.get(id)?.abort.abort();
+  await api(`/conversations/${id}`, { method: "DELETE" });
+  messages.delete(id);
+  viewers.delete(id);
+  saved.delete(id);
+  projectsChanged();
+}
+
+const viewerOf = (id: string) => viewers.get(id) ?? emptyViewer;
+/** A change of the open tabs: shown, and kept with the conversation. */
+export function setViewer(id: string, change: (v: Viewer) => Viewer) {
+  const next = change(viewerOf(id));
+  if (next === viewerOf(id)) return;
+  viewers.set(id, next);
+  changed();
+  if (saved.has(id)) void patch(`/conversations/${id}`, { tabs: JSON.stringify(next) }).catch(() => undefined);
+}
 
 const transcript = (items: ChatItem[]) =>
   items
@@ -38,105 +69,84 @@ const transcript = (items: ChatItem[]) =>
     .slice(-20_000);
 
 export type ChatOptions = {
-  screen: ScreenId;
-  /** The element the screen shows (the assistant may change it when it is the user's). */
-  item?: ItemRef;
-  /** More of the scope: inspirations, files, Teams… (the documents chosen in the chat are added). */
-  scope?: () => Partial<ChatScope> | Promise<Partial<ChatScope>>;
+  /** The conversation (a new one: an id of its own, without a row yet). */
+  id: string;
+  /** The project of a new conversation. */
+  projectId?: number;
+  /** A new conversation: nothing to read yet. */
+  fresh?: boolean;
+  /** The browser's actions on the reports of this conversation's tabs. */
   actions?: () => BrowserActions;
   onEffect?: (name: string, data: unknown) => void;
-  /** The report's view now (a bookmark state), kept with the conversation after each answer. */
-  view?: () => Promise<string | undefined>;
-  /** Shows a kept view again (the conversation was opened). */
-  restoreView?: (state: string) => Promise<void>;
+  /** The conversation has a row now: its address can be kept. */
+  onSaved?: (id: string) => void;
 };
 
-const itemKey = (i?: ItemRef) => (i ? `${i.kind}:${i.id}` : "none");
-
 export function useChat(o: ChatOptions) {
-  useVersion();
-  const [search, setSearch] = useScreenSearch();
-  const lastKey = (item?: ItemRef) => `chat:${o.screen}:${itemKey(item)}`;
-  // The conversation just chosen here, shown at once (the address follows a moment later; choosing the one it already
-  // has would not change it at all): the address wins again as soon as it changes.
-  const [picked, setPicked] = useState<{ id: string; key: string }>();
-  useEffect(() => setPicked(undefined), [search.c]);
-  const currentId = picked && picked.key === lastKey(o.item) ? picked.id : (search.c ?? readLocal(lastKey(o.item), ""));
+  useChatVersion();
+  const { id } = o;
   const opts = useRef(o);
   opts.current = o;
+  const lists = useProjectsVersion();
+  const [meta, setMeta] = useState<ConversationRow>();
+  const [missing, setMissing] = useState(false);
 
-  // Every conversation of the assistant (all items), the latest first; read again after each answer.
-  const [list, setList] = useState<ConversationRow[]>([]);
-  const [listVersion, setListVersion] = useState(0);
-  useEffect(() => void get<ConversationRow[]>(`/conversations?screen=${o.screen}`).then(setList, () => undefined), [o.screen, listVersion]);
-  const refreshList = useCallback(() => setListVersion((n) => n + 1), []);
-
-  // The open conversation's messages (read once, then kept here).
-  const [meta, setMeta] = useState<ConversationRow & { view?: string | null }>();
+  // The open conversation, read when opened (its messages then kept here) and when the lists change (name, project).
   useEffect(() => {
-    setMeta(undefined);
-    if (!currentId) return;
-    let cancelled = false;
-    get<ConversationRow & { view?: string | null; items: ChatItem[] }>(`/conversations/${currentId}`).then(
+    let gone = false;
+    setMissing(false);
+    if (opts.current.fresh && !saved.has(id)) return setMeta(undefined);
+    get<ConversationRow & { items: ChatItem[]; tabs: string | null }>(`/conversations/${id}`).then(
       (c) => {
-        if (cancelled) return;
-        if (!runs.has(c.id)) messages.set(c.id, c.items);
+        if (gone) return;
+        saved.add(id);
+        if (!runs.has(id)) messages.set(id, c.items);
+        if (!viewers.has(id)) {
+          let v = emptyViewer;
+          try {
+            const t = c.tabs ? (JSON.parse(c.tabs) as Viewer) : undefined;
+            if (Array.isArray(t?.tabs)) v = { tabs: t.tabs.filter((x) => typeof x?.path === "string"), active: t.active };
+          } catch {}
+          viewers.set(id, v);
+        }
         setMeta(c);
         changed();
       },
-      () => undefined,
+      () => !gone && !runs.has(id) && (setMeta(undefined), setMissing(true)),
     );
-    return () => void (cancelled = true);
-  }, [currentId]);
-  const items = messages.get(currentId) ?? [];
-  const row = meta?.id === currentId ? meta : list.find((c) => c.id === currentId);
-  const conversation: Conversation | undefined = row ? { ...row, items } : runs.has(currentId) || items.length ? { id: currentId, screen: o.screen, item_kind: null, item_id: null, title: items.find((i) => i.kind === "user")?.text.slice(0, 80) ?? "Conversation", rating: null, comment: null, resources: null, inspirations: null, created_at: "", updated_at: "", items } : undefined;
+    return () => void (gone = true);
+  }, [id, lists]);
+  const items = messages.get(id) ?? [];
+  const conversation = meta?.id === id ? meta : undefined;
 
-  /** Opens a conversation (of another element: the screen shows it too), or a new one (""). */
-  const select = useCallback(
-    (id: string, item?: string) => {
-      writeLocal(lastKey(opts.current.item), id);
-      if (!item || item === String(opts.current.item?.id ?? "")) setPicked({ id, key: lastKey(opts.current.item) });
-      setSearch({ c: id || undefined, ...(item && item !== String(opts.current.item?.id ?? "") ? { item } : {}) });
-    },
-    [setSearch], // eslint-disable-line react-hooks/exhaustive-deps
-  );
-  const newConversation = useCallback(() => select(""), [select]);
-
-  // The view of an opened conversation shown again (once per opening).
-  const restored = useRef<string>(undefined);
-  useEffect(() => {
-    if (!meta?.view || restored.current === meta.id || runs.has(meta.id)) return;
-    restored.current = meta.id;
-    void opts.current.restoreView?.(meta.view).catch(() => undefined);
-  }, [meta?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** The conversation's folder: a new one gets its row (and its folder) now. */
+  const ensure = useCallback(async () => {
+    const { project_id } = await post<{ project_id: number }>("/conversations", { id, projectId: opts.current.projectId });
+    const first = !saved.has(id);
+    saved.add(id);
+    if (first) (projectsChanged(), opts.current.onSaved?.(id));
+    return project_id;
+  }, [id]);
 
   const send = useCallback(
     async (text: string, files: FileRef[] = []) => {
-      const { screen, item } = opts.current;
-      if ((currentId && runs.has(currentId)) || (!text.trim() && !files.length)) return;
-      const id = currentId || crypto.randomUUID();
+      if (runs.has(id) || (!text.trim() && !files.length)) return;
       const before = messages.get(id) ?? [];
       const history = transcript(before);
       const answer: Assistant = { kind: "assistant", text: "", tools: [], running: true };
       const list = [...before, { kind: "user" as const, text, files: files.length ? files : undefined }, answer];
       messages.set(id, list);
-      restored.current = id;
-      select(id);
       const run: Run = { abort: new AbortController(), status: "Thinking…" };
       runs.set(id, run);
       changed();
+      opts.current.onSaved?.(id);
       const setStatus = (s?: string) => ((run.status = s), changed());
       const ctrl = run.abort;
-      // A note written after tool steps starts a new paragraph.
-      let afterTool = false;
       const update = () => (messages.set(id, [...list.slice(0, -1), { ...answer, tools: [...answer.tools] }]), changed());
       try {
-        const extra = (await opts.current.scope?.()) ?? {};
-        const scope: ChatScope = { ...extra, item: extra.item ?? item, resources: extra.resources };
-        await ensureFiles([...files, ...(scope.files ?? [])]);
-        const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversationId: id, screen, message: text, files, scope, transcript: history || undefined }) });
-        if (!r.ok || !r.body) throw new Error((await r.text()) || `Error ${r.status}`);
+        await ensureFiles(files);
+        const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversationId: id, screen: "chat", message: text, files, scope: { viewer: viewerOf(id) }, projectId: opts.current.projectId, transcript: history || undefined }) });
+        if (!r.ok || !r.body) throw new Error((await r.json().catch(() => undefined))?.error ?? `Error ${r.status}`);
         const reader = r.body.getReader();
         const dec = new TextDecoder();
         let buf = "";
@@ -147,13 +157,12 @@ export function useChat(o: ChatOptions) {
           const { done, value } = await Promise.race([reader.read(), silent]).finally(() => clearTimeout(timer));
           if (done) break;
           buf += dec.decode(value, { stream: true });
-          let at: number;
-          while ((at = buf.indexOf("\n\n")) >= 0) {
-            const chunk = buf.slice(0, at);
-            buf = buf.slice(at + 2);
+          let end: number;
+          while ((end = buf.indexOf("\n\n")) >= 0) {
+            const chunk = buf.slice(0, end);
+            buf = buf.slice(end + 2);
             const line = chunk.split("\n").find((l) => l.startsWith("data: "));
-            if (!line) continue;
-            await handle(JSON.parse(line.slice(6)) as ChatEvent);
+            if (line) handle(JSON.parse(line.slice(6)) as ChatEvent);
           }
         }
       } catch (e) {
@@ -163,128 +172,167 @@ export function useChat(o: ChatOptions) {
         answer.running = false;
         for (const t of answer.tools) if (t.status === "running") t.status = "error";
         update();
-        // The report's view kept with the conversation (shown again when it is opened).
-        if (itemKey(opts.current.item) === itemKey(item) && opts.current.view) {
-          const view = await opts.current.view().catch(() => undefined);
-          if (view) await patch(`/conversations/${id}`, { view }).catch(() => undefined);
-        }
         runs.delete(id);
         changed();
-        refreshList();
+        projectsChanged();
         dbChanged();
       }
 
-      async function handle(e: ChatEvent) {
+      function handle(e: ChatEvent) {
         switch (e.type) {
+          case "start":
+            // The row exists now (the sidebar shows it), its tabs were sent with the message.
+            if (!saved.has(id)) (saved.add(id), projectsChanged());
+            return;
           case "text":
-            if (afterTool && answer.text && !answer.text.endsWith("\n")) answer.text += "\n\n";
-            afterTool = false;
             answer.text += e.text;
             setStatus(undefined);
             return update();
           case "status":
-            setStatus(e.label);
-            return;
+            return setStatus(e.label);
           case "tool": {
             const i = answer.tools.findIndex((t) => t.id === e.id);
             const step = { id: e.id, name: e.name, args: e.args, status: e.status, result: e.result, images: e.images, ms: e.ms };
             i >= 0 ? (answer.tools[i] = step) : answer.tools.push(step);
-            afterTool = true;
             setStatus(e.status === "running" ? toolLabel(e.name) : "Thinking…");
-            // The tables may have changed: the screen reads them again.
-            if (e.status !== "running") dbChanged();
+            // The Library's rows may have changed: read again.
+            if (e.status !== "running" && /sql|layout/.test(e.name)) dbChanged();
             return update();
           }
-          case "client_tool": {
-            // The screen may now show another element (the user switched): its report is not this conversation's.
-            const here = itemKey(opts.current.item) === itemKey(item) || !item;
-            const action = here ? opts.current.actions?.()[e.name] : undefined;
-            const reply = action ? await action(e.args).then((result) => ({ result: result ?? null }), (err) => ({ error: describeError(err) })) : { error: here ? `This screen cannot do "${e.name}" (open the report first).` : "The user opened another element on this screen: this conversation's report is not shown any more. Say so and stop." };
-            await post("/chat/tool-result", { callId: e.callId, ...reply }).catch(() => undefined);
-            return;
-          }
+          // Not awaited: the events that follow (a tab to open) may be what it waits for.
+          case "client_tool":
+            return void act(e.callId, e.name, e.args);
+          case "approval":
+            run.approval = { callId: e.callId, approval: e.approval };
+            return setStatus("Waiting for your go-ahead");
           case "effect":
-            if (e.name === "ask") answer.ask = e.data as Assistant["ask"];
-            else if (e.name === "file") answer.files = [...(answer.files ?? []), e.data as FileRef];
-            else if (!item || itemKey(opts.current.item) === itemKey(item) || e.name === "item") opts.current.onEffect?.(e.name, e.data);
-            return update();
+            return effect(e.name, e.data);
           case "error":
             answer.error = e.error;
             return update();
-          case "done":
-          case "start":
-            return;
         }
       }
+      async function act(callId: string, name: string, args: unknown) {
+        // The browser's actions are the open conversation's: another one on screen does not show this one's reports.
+        const action = opts.current.id === id ? opts.current.actions?.()[name] : undefined;
+        const reply = action ? await action(args).then((result) => ({ result: result ?? null }), (err) => ({ error: describeError(err) })) : { error: opts.current.id === id ? `The screen cannot do "${name}".` : "The user is looking at another conversation: this one's report is not on screen now." };
+        await post("/chat/tool-result", { callId, ...reply }).catch(() => undefined);
+      }
+      function effect(name: string, data: unknown) {
+        if (name === "ask") return (answer.ask = data as Assistant["ask"]), update();
+        if (name === "files" && Array.isArray(data)) {
+          answer.changed = [...new Set([...(answer.changed ?? []), ...(data as string[])])];
+          projectsChanged();
+          update();
+        }
+        if (name === "tab") setViewer(id, (v) => openTab(v, data as FileTab));
+        if (name === "close_tabs") setViewer(id, (v) => (data as string[]).reduce(closeTab, v));
+        if (name === "moved") setViewer(id, (v) => movedTabs(v, (data as { from: string }).from, (data as { to: string }).to));
+        if (name === "attached") {
+          // The files sent are in the conversation's folder: their paths open them.
+          const user = list[list.length - 2];
+          if (user.kind === "user") list[list.length - 2] = { ...user, files: data as (FileRef & { path?: string })[] };
+          projectsChanged();
+          update();
+        }
+        if (opts.current.id === id) opts.current.onEffect?.(name, data);
+      }
     },
-    [currentId, select, refreshList],
+    [id],
   );
 
-  const stop = useCallback(() => runs.get(currentId)?.abort.abort(), [currentId]);
-  const deleteConversation = useCallback(
-    async (id: string) => {
-      runs.get(id)?.abort.abort();
-      await fetch(`/api/conversations/${id}`, { method: "DELETE" }).catch(() => undefined);
-      messages.delete(id);
-      refreshList();
-      if (id === currentId) newConversation();
+  const stop = useCallback(() => runs.get(id)?.abort.abort(), [id]);
+  /** The user's answer to an approval asked. */
+  const answerApproval = useCallback(
+    async (approved: boolean) => {
+      const run = runs.get(id);
+      const a = run?.approval;
+      if (!run || !a) return;
+      run.approval = undefined;
+      run.status = approved ? "Working…" : "Thinking…";
+      changed();
+      await post("/chat/tool-result", { callId: a.callId, result: approved });
     },
-    [currentId, newConversation, refreshList],
+    [id],
   );
-  /** The user's feedback on the open conversation. */
-  const rate = useCallback(async (p: { rating?: "up" | "down" | null; comment?: string | null }) => {
-    if (!conversation) return;
-    await patch(`/conversations/${conversation.id}`, p);
-    setMeta((m) => (m ? { ...m, ...p } : m));
-    refreshList();
-  }, [conversation?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const update = useCallback(
+    async (p: { title?: string; pinned?: boolean; rating?: "up" | "down" | null; comment?: string | null }) => {
+      await patch(`/conversations/${id}`, p);
+      projectsChanged();
+    },
+    [id],
+  );
   /** The open conversation as a JSON file: messages, steps, rating and comment. */
   const exportJson = useCallback(async () => {
-    if (!conversation) return;
-    const full = await get<Record<string, unknown>>(`/conversations/${conversation.id}`);
-    const { view: _view, ...rest } = full;
-    const name = `${conversation.screen}-${conversation.title.replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 40)}-${String(conversation.updated_at).slice(0, 10)}.json`;
-    download(new Blob([JSON.stringify({ ...rest, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" }), name);
-  }, [conversation?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    const full = await get<Record<string, unknown> & { title: string }>(`/conversations/${id}`);
+    download(new Blob([JSON.stringify({ ...full, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" }), `${full.title.replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 60)}.json`);
+  }, [id]);
 
-  const running = !!currentId && runs.has(currentId);
-  return {
-    conversation,
-    conversations: list,
-    send,
-    stop,
-    running,
-    status: running ? runs.get(currentId)?.status : undefined,
-    /** Conversations answering now (also in the background). */
-    isRunning: (id: string) => runs.has(id),
-    select,
-    newConversation,
-    deleteConversation,
-    rate,
-    exportJson,
-  };
+  const run = runs.get(id);
+  return { id, conversation, items, missing: missing && !items.length, running: !!run, status: run?.status, approval: run?.approval?.approval, viewer: viewerOf(id), setViewer: useCallback((f: (v: Viewer) => Viewer) => setViewer(id, f), [id]), ensure, send, stop, answerApproval, update, exportJson };
 }
+export type Chat = ReturnType<typeof useChat>;
 
-/** What a running tool is doing, in words. */
-export const toolLabel = (name: string) =>
-  ({
-    sql: "Working on the tables…",
-    describe_tables: "Reading the tables…",
-    run_dax: "Querying the model…",
-    get_page_screenshot: "Taking a picture of the report…",
-    get_visual_data: "Reading a visual's data…",
-    get_slide_screenshot: "Drawing the slides…",
-    get_table_data: "Computing the table…",
-    create_report: "Creating the report…",
-    import_file: "Importing the file…",
-    read_powerpoint: "Reading the PowerPoint…",
-    search_documents: "Searching the documents…",
-    read_document: "Reading a document…",
-    undo: "Undoing…",
-    show_tab: "Opening a tab…",
-    list_files: "Looking in the folder…",
-    read_file: "Reading the file…",
-    write_file: "Writing the file…",
-    open_file: "Opening the file…",
-    attach_file: "Preparing the file…",
-  })[name] ?? "Working…";
+/** A tool in words: what it is doing, and what it did (the app's tools and Claude Code's own). */
+const TOOLS: Record<string, [string, string]> = {
+  ask_user: ["Asking…", "Question"],
+  list_files: ["Looking in the folder…", "Listed the files"],
+  read_file: ["Reading a file…", "Read"],
+  search_files: ["Searching the files…", "Searched the files"],
+  write_file: ["Writing a file…", "Wrote"],
+  edit_file: ["Changing a file…", "Changed"],
+  move_file: ["Moving a file…", "Moved"],
+  delete_files: ["Deleting files…", "Deleted"],
+  run_script: ["Running a script…", "Ran a script"],
+  undo_changes: ["Undoing…", "Undid a change"],
+  open_tab: ["Opening a tab…", "Opened"],
+  close_tabs: ["Arranging the tabs…", "Closed tabs"],
+  create_document: ["Making a document…", "Made"],
+  export_document: ["Exporting…", "Exported"],
+  query_files: ["Querying the files…", "Queried files"],
+  check_analysis: ["Checking the analysis…", "Checked the analysis"],
+  excel_outline: ["Reading the workbook…", "Read the workbook"],
+  read_excel: ["Reading cells…", "Read cells"],
+  edit_excel: ["Changing the workbook…", "Changed the workbook"],
+  report_outline: ["Reading the report…", "Read the report"],
+  read_report_files: ["Reading the report's files…", "Read the report's files"],
+  write_report_files: ["Changing the report…", "Changed the report"],
+  add_report_visuals: ["Adding visuals…", "Added visuals"],
+  preview_report: ["Showing the report…", "Showed the report"],
+  get_report_screenshot: ["Taking a picture of the report…", "Looked at the report"],
+  get_visual_data: ["Reading a visual's data…", "Read a visual's data"],
+  get_report_view: ["Reading the report's view…", "Read the report's view"],
+  set_report_view: ["Setting the report's view…", "Set the report's view"],
+  report_link: ["Making a link…", "Made a link"],
+  run_dax: ["Querying the model…", "DAX query"],
+  get_slide_screenshot: ["Drawing the slides…", "Looked at the slides"],
+  copy_layout: ["Copying a layout…", "Copied a layout"],
+  read_powerpoint: ["Reading the PowerPoint…", "Read a PowerPoint"],
+  sql: ["Working on the Library…", "Library query"],
+  describe_tables: ["Reading the tables…", "Read the tables"],
+  undo_sql: ["Undoing…", "Undid a Library change"],
+  search_documents: ["Searching the documents…", "Searched the documents"],
+  read_document: ["Reading a document…", "Read a document"],
+  Read: ["Reading a file…", "Read"],
+  Write: ["Writing a file…", "Wrote"],
+  Edit: ["Changing a file…", "Changed"],
+  MultiEdit: ["Changing a file…", "Changed"],
+  NotebookEdit: ["Changing a notebook…", "Changed"],
+  Bash: ["Running a command…", "Ran"],
+  PowerShell: ["Running a command…", "Ran"],
+  Glob: ["Looking for files…", "Looked for files"],
+  Grep: ["Searching the files…", "Searched the files"],
+  TodoWrite: ["Planning…", "Planned"],
+  Task: ["Working with a helper…", "Asked a helper"],
+  Agent: ["Working with a helper…", "Asked a helper"],
+  WebSearch: ["Searching the web…", "Searched the web"],
+  WebFetch: ["Reading a page…", "Read a page"],
+  Skill: ["Reading a skill…", "Used a skill"],
+};
+const toolLabel = (name: string) => TOOLS[name]?.[0] ?? "Working…";
+/** A finished step: what it did and on what ("Read · data/clients.csv"). */
+export function stepLabel(name: string, args: unknown): { did: string; on?: string } {
+  const a = (args ?? {}) as Record<string, unknown>;
+  const on = a.purpose ?? a.path ?? a.file_path ?? a.file ?? a.report ?? a.deck ?? a.to ?? a.description ?? a.name ?? a.pattern ?? a.query ?? a.text ?? a.command;
+  return { did: TOOLS[name]?.[1] ?? name.replace(/_/g, " "), ...(typeof on === "string" && on.length < 300 ? { on } : {}) };
+}

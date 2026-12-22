@@ -1,82 +1,3 @@
-CREATE TABLE `analysis` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`title` text NOT NULL,
-	`description` text,
-	`owner_id` integer,
-	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
-	`updated_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
-	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade
-);
---> statement-breakpoint
-CREATE TABLE `analysis_column` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`analysis_id` integer NOT NULL,
-	`table_id` integer NOT NULL,
-	`name` text NOT NULL,
-	`position` integer DEFAULT 0 NOT NULL,
-	`kind` text DEFAULT 'group' NOT NULL,
-	`expression` text NOT NULL,
-	`format` text,
-	`width` real,
-	FOREIGN KEY (`analysis_id`) REFERENCES `analysis`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`table_id`) REFERENCES `analysis_table`(`id`) ON UPDATE no action ON DELETE cascade,
-	CONSTRAINT "analysis_column_kind" CHECK(kind IS NULL OR kind IN ('group', 'value'))
-);
---> statement-breakpoint
-CREATE INDEX `analysis_column_table` ON `analysis_column` (`table_id`);--> statement-breakpoint
-CREATE TABLE `analysis_filter` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`analysis_id` integer NOT NULL,
-	`table_id` integer NOT NULL,
-	`field` text NOT NULL,
-	`operator` text DEFAULT 'in' NOT NULL,
-	`values` text,
-	FOREIGN KEY (`analysis_id`) REFERENCES `analysis`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`table_id`) REFERENCES `analysis_table`(`id`) ON UPDATE no action ON DELETE cascade
-);
---> statement-breakpoint
-CREATE INDEX `analysis_filter_table` ON `analysis_filter` (`table_id`);--> statement-breakpoint
-CREATE TABLE `analysis_format` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`analysis_id` integer NOT NULL,
-	`table_id` integer NOT NULL,
-	`column_name` text NOT NULL,
-	`rule` text NOT NULL,
-	`value1` text,
-	`value2` text,
-	`fill` text,
-	`font_color` text,
-	`bold` integer,
-	FOREIGN KEY (`analysis_id`) REFERENCES `analysis`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`table_id`) REFERENCES `analysis_table`(`id`) ON UPDATE no action ON DELETE cascade,
-	CONSTRAINT "analysis_format_rule" CHECK(rule IS NULL OR rule IN ('greater', 'less', 'between', 'equal', 'text', 'color_scale', 'data_bar'))
-);
---> statement-breakpoint
-CREATE TABLE `analysis_state` (
-	`conversation_id` text PRIMARY KEY NOT NULL,
-	`analysis_id` integer,
-	`table_id` integer,
-	FOREIGN KEY (`conversation_id`) REFERENCES `conversation`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`analysis_id`) REFERENCES `analysis`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`table_id`) REFERENCES `analysis_table`(`id`) ON UPDATE no action ON DELETE set null
-);
---> statement-breakpoint
-CREATE TABLE `analysis_table` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`analysis_id` integer NOT NULL,
-	`source_id` integer,
-	`name` text NOT NULL,
-	`position` integer DEFAULT 0 NOT NULL,
-	`description` text,
-	`sort` text,
-	`top` integer,
-	`totals` integer DEFAULT true NOT NULL,
-	`query` text,
-	FOREIGN KEY (`analysis_id`) REFERENCES `analysis`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`source_id`) REFERENCES `source`(`id`) ON UPDATE no action ON DELETE set null
-);
---> statement-breakpoint
-CREATE INDEX `analysis_table_analysis` ON `analysis_table` (`analysis_id`);--> statement-breakpoint
 CREATE TABLE `bookmark` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`report_id` integer NOT NULL,
@@ -113,21 +34,22 @@ CREATE TABLE `conversation` (
 	`id` text PRIMARY KEY NOT NULL,
 	`owner_id` integer,
 	`screen` text NOT NULL,
-	`item_kind` text,
-	`item_id` text,
+	`project_id` integer,
 	`title` text NOT NULL,
+	`pinned` integer DEFAULT false NOT NULL,
 	`rating` text,
 	`comment` text,
-	`view` text,
-	`inspirations` text,
 	`resources` text,
-	`created` text,
+	`tabs` text,
+	`claude_session` text,
 	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
 	`updated_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
-	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade
+	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
 CREATE INDEX `conversation_owner` ON `conversation` (`owner_id`);--> statement-breakpoint
+CREATE INDEX `conversation_project` ON `conversation` (`project_id`);--> statement-breakpoint
 CREATE TABLE `dataset` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`name` text NOT NULL,
@@ -283,6 +205,7 @@ CREATE TABLE `messenger` (
 	`enabled` integer DEFAULT false NOT NULL,
 	`mode` text DEFAULT 'all' NOT NULL,
 	`audience` text DEFAULT 'all' NOT NULL,
+	`project_id` integer,
 	`max_per_hour` integer DEFAULT 20 NOT NULL,
 	`check_seconds` integer DEFAULT 8 NOT NULL,
 	`can_dax` integer DEFAULT true NOT NULL,
@@ -291,7 +214,8 @@ CREATE TABLE `messenger` (
 	`can_powerpoint` integer DEFAULT false NOT NULL,
 	`can_powerbi` integer DEFAULT false NOT NULL,
 	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
-	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade
+	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON UPDATE no action ON DELETE set null
 );
 --> statement-breakpoint
 CREATE TABLE `messenger_chat` (
@@ -381,27 +305,23 @@ CREATE TABLE `page_property` (
 );
 --> statement-breakpoint
 CREATE INDEX `page_property_page` ON `page_property` (`page_id`);--> statement-breakpoint
-CREATE TABLE `presentation` (
+CREATE TABLE `project` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`title` text NOT NULL,
-	`description` text,
 	`owner_id` integer,
+	`name` text NOT NULL,
+	`path` text NOT NULL,
+	`kind` text DEFAULT 'project' NOT NULL,
+	`managed` integer DEFAULT true NOT NULL,
+	`instructions` text,
+	`favorites` text,
+	`pinned` integer DEFAULT false NOT NULL,
 	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
 	`updated_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
-	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade
+	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade,
+	CONSTRAINT "project_kind" CHECK(kind IS NULL OR kind IN ('project', 'scratch', 'teams'))
 );
 --> statement-breakpoint
-CREATE TABLE `presentation_state` (
-	`conversation_id` text PRIMARY KEY NOT NULL,
-	`presentation_id` integer,
-	`slide_id` integer,
-	`layout_id` integer,
-	FOREIGN KEY (`conversation_id`) REFERENCES `conversation`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`presentation_id`) REFERENCES `presentation`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`slide_id`) REFERENCES `slide`(`id`) ON UPDATE no action ON DELETE set null,
-	FOREIGN KEY (`layout_id`) REFERENCES `layout`(`id`) ON UPDATE no action ON DELETE set null
-);
---> statement-breakpoint
+CREATE INDEX `project_owner` ON `project` (`owner_id`);--> statement-breakpoint
 CREATE TABLE `relationship` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`dataset_id` integer NOT NULL,
@@ -433,6 +353,7 @@ CREATE TABLE `report` (
 	`file_id` text,
 	`live` integer,
 	`theme` text,
+	`folder` text,
 	`owner_id` integer,
 	`public` integer DEFAULT true NOT NULL,
 	`refreshed_at` text,
@@ -467,29 +388,6 @@ CREATE TABLE `report_part` (
 	FOREIGN KEY (`report_id`) REFERENCES `report`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
-CREATE TABLE `report_state` (
-	`conversation_id` text PRIMARY KEY NOT NULL,
-	`report_id` integer,
-	`page_name` text,
-	`bookmark` text,
-	`updated_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
-	FOREIGN KEY (`conversation_id`) REFERENCES `conversation`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`report_id`) REFERENCES `report`(`id`) ON UPDATE no action ON DELETE cascade
-);
---> statement-breakpoint
-CREATE TABLE `report_state_filter` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`conversation_id` text NOT NULL,
-	`scope` text NOT NULL,
-	`visual_name` text,
-	`field` text NOT NULL,
-	`operator` text DEFAULT 'in' NOT NULL,
-	`values` text,
-	FOREIGN KEY (`conversation_id`) REFERENCES `conversation`(`id`) ON UPDATE no action ON DELETE cascade,
-	CONSTRAINT "report_state_filter_scope" CHECK(scope IS NULL OR scope IN ('slicer', 'page', 'report'))
-);
---> statement-breakpoint
-CREATE INDEX `report_state_filter_conversation` ON `report_state_filter` (`conversation_id`);--> statement-breakpoint
 CREATE TABLE `resource` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`name` text NOT NULL,
@@ -511,6 +409,26 @@ CREATE TABLE `resource` (
 );
 --> statement-breakpoint
 CREATE INDEX `resource_item` ON `resource` (`item_id`);--> statement-breakpoint
+CREATE TABLE `revision` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`project_id` integer NOT NULL,
+	`conversation_id` text,
+	`label` text NOT NULL,
+	`undone` integer DEFAULT false NOT NULL,
+	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE INDEX `revision_project` ON `revision` (`project_id`);--> statement-breakpoint
+CREATE TABLE `revision_file` (
+	`revision_id` integer NOT NULL,
+	`path` text NOT NULL,
+	`before` text,
+	`after` text,
+	PRIMARY KEY(`revision_id`, `path`),
+	FOREIGN KEY (`revision_id`) REFERENCES `revision`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
 CREATE TABLE `session` (
 	`id` text PRIMARY KEY NOT NULL,
 	`user_id` integer,
@@ -519,67 +437,6 @@ CREATE TABLE `session` (
 	FOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
-CREATE TABLE `slide` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`presentation_id` integer NOT NULL,
-	`position` integer DEFAULT 0 NOT NULL,
-	`layout_id` integer,
-	`markdown` text DEFAULT '' NOT NULL,
-	`fields` text,
-	`hidden` integer DEFAULT false NOT NULL,
-	FOREIGN KEY (`presentation_id`) REFERENCES `presentation`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`layout_id`) REFERENCES `layout`(`id`) ON UPDATE no action ON DELETE set null
-);
---> statement-breakpoint
-CREATE INDEX `slide_presentation` ON `slide` (`presentation_id`);--> statement-breakpoint
-CREATE TABLE `slide_visual` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`presentation_id` integer NOT NULL,
-	`slide_id` integer NOT NULL,
-	`report_id` integer NOT NULL,
-	`page_name` text,
-	`visual_name` text,
-	`slot` text,
-	`x` real,
-	`y` real,
-	`w` real,
-	`h` real,
-	`position` integer DEFAULT 0 NOT NULL,
-	FOREIGN KEY (`presentation_id`) REFERENCES `presentation`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`slide_id`) REFERENCES `slide`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`report_id`) REFERENCES `report`(`id`) ON UPDATE no action ON DELETE cascade
-);
---> statement-breakpoint
-CREATE INDEX `slide_visual_slide` ON `slide_visual` (`slide_id`);--> statement-breakpoint
-CREATE TABLE `slide_visual_filter` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`presentation_id` integer NOT NULL,
-	`slide_visual_id` integer NOT NULL,
-	`field` text NOT NULL,
-	`operator` text DEFAULT 'in' NOT NULL,
-	`values` text,
-	FOREIGN KEY (`presentation_id`) REFERENCES `presentation`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`slide_visual_id`) REFERENCES `slide_visual`(`id`) ON UPDATE no action ON DELETE cascade
-);
---> statement-breakpoint
-CREATE INDEX `slide_visual_filter_visual` ON `slide_visual_filter` (`slide_visual_id`);--> statement-breakpoint
-CREATE TABLE `source` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`analysis_id` integer NOT NULL,
-	`type` text NOT NULL,
-	`name` text NOT NULL,
-	`dataset_id` integer,
-	`file_id` text,
-	`sheet` text,
-	`raw_table` text,
-	`row_count` integer,
-	`columns` text,
-	FOREIGN KEY (`analysis_id`) REFERENCES `analysis`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`dataset_id`) REFERENCES `dataset`(`id`) ON UPDATE no action ON DELETE cascade,
-	CONSTRAINT "source_type" CHECK(type IS NULL OR type IN ('semantic_model', 'raw_data'))
-);
---> statement-breakpoint
-CREATE INDEX `source_analysis` ON `source` (`analysis_id`);--> statement-breakpoint
 CREATE TABLE `user` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`account` text NOT NULL,

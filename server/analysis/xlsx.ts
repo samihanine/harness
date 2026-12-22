@@ -1,5 +1,5 @@
 /**
- * An analysis as an Excel workbook that stays connected: one sheet per table, laid out as the screen shows it. On a
+ * An analysis as an Excel workbook that stays connected: one sheet per query of the page. On a
  * semantic model, the cells are CUBE formulas on Power BI ("Analyze in Excel" connection put in the file: it works on
  * Pro): CUBEMEMBER for each row's members, CUBEVALUE for each measure, the filters as CUBESET cells — with the values
  * already computed, so the file reads right before it is refreshed. Values Excel cannot ask the model (an aggregated
@@ -9,8 +9,10 @@
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { accessToken } from "../ms/auth";
-import { row, rows, sqlite } from "../db";
-import { tableData, tableRows, valueDax, type FormatRow, type TableData } from "./compute";
+import { checkMdx, columnsNamed, components, sameColumn, splitList, type Conditional } from "@shared/mdx";
+import type { ProjectRow } from "../projects";
+import { modelNamed, queryData, type QueryData, type QuerySpec } from "./compute";
+import { fileTables } from "./files";
 
 /** A model's connection name in the workbook (CUBE formulas name it). */
 export const connectionName = (model: { name: string }) => `PBI ${model.name.replace(/["<>&]/g, "").slice(0, 60)}`;
@@ -74,35 +76,29 @@ const colLetter = (n: number) => {
   return s;
 };
 
-function conditional(ws: ExcelJS.Worksheet, ref: string, f: FormatRow) {
-  const style: any = { font: { ...(f.font_color ? { color: { argb: argb(f.font_color) } } : {}), ...(f.bold ? { bold: true } : {}) }, fill: f.fill ? { type: "pattern", pattern: "solid", bgColor: { argb: argb(f.fill) } } : undefined };
+function conditional(ws: ExcelJS.Worksheet, ref: string, f: Conditional) {
+  const style: any = { font: { ...(f.color ? { color: { argb: argb(f.color) } } : {}), ...(f.bold ? { bold: true } : {}) }, fill: f.fill ? { type: "pattern", pattern: "solid", bgColor: { argb: argb(f.fill) } } : undefined };
   const rule: any =
     f.rule === "color_scale"
-      ? { type: "colorScale", cfvo: [{ type: "min" }, { type: "max" }], color: [{ argb: argb(f.value1 ?? "#F8696B") }, { argb: argb(f.value2 ?? "#63BE7B") }] }
+      ? { type: "colorScale", cfvo: [{ type: "min" }, { type: "max" }], color: [{ argb: argb("#FFFFFF") }, { argb: argb(f.fill ?? "#63BE7B") }] }
       : f.rule === "data_bar"
         ? { type: "dataBar", cfvo: [{ type: "min" }, { type: "max" }], color: { argb: argb(f.fill ?? "#638EC6") } }
         : f.rule === "text"
-          ? { type: "containsText", operator: "containsText", text: f.value1 ?? "", style }
-          : { type: "cellIs", operator: { greater: "greaterThan", less: "lessThan", between: "between", equal: "equal" }[f.rule] ?? "greaterThan", formulae: [f.value1 ?? "0", ...(f.rule === "between" ? [f.value2 ?? "0"] : [])], style };
+          ? { type: "containsText", operator: "containsText", text: String(f.value ?? ""), style }
+          : { type: "cellIs", operator: { greater: "greaterThan", less: "lessThan", between: "between", equal: "equal" }[f.rule] ?? "greaterThan", formulae: [String(f.value ?? "0"), ...(f.rule === "between" ? [String(f.value2 ?? "0")] : [])], style };
   ws.addConditionalFormatting({ ref, rules: [{ priority: 1, ...rule }] });
 }
 
 /** Writes one table in its sheet: title, filters, header, rows (formulas with their values), total. */
-function writeTable(book: ExcelJS.Workbook, ws: ExcelJS.Worksheet, d: TableData, t: ReturnType<typeof tableRows>, ctx: { connection?: string; rawSheet?: string; rawColumns?: string[] }) {
-  ws.getCell("A1").value = d.table.name;
+function writeTable(book: ExcelJS.Workbook, ws: ExcelJS.Worksheet, d: QueryData, t: QuerySpec, title: string, ctx: { connection?: string; rawSheet?: string; rawColumns?: string[]; formats: Record<string, string>; conditional: Conditional[] }) {
+  ws.getCell("A1").value = title;
   ws.getCell("A1").font = { bold: true, size: 14 };
   let r = 2;
   // Filters: a CUBESET per filter (the CUBEVALUEs take them), written above the table.
   const filterCells: string[] = [];
   if (ctx.connection)
     for (const f of t.filters) {
-      const vals = (() => {
-        try {
-          return JSON.parse(f.values ?? "[]") as unknown[];
-        } catch {
-          return [];
-        }
-      })();
+      const vals = f.values;
       const members = f.operator === "in" ? vals.map((v) => member(f.field, v)).filter(Boolean) : [];
       ws.getCell(r, 1).value = `${f.field} ${f.operator} ${vals.join(", ")}`;
       if (members.length) {
@@ -111,7 +107,7 @@ function writeTable(book: ExcelJS.Workbook, ws: ExcelJS.Worksheet, d: TableData,
       }
       r++;
     }
-  else for (const f of t.filters) ws.getCell(r++, 1).value = `${f.field} ${f.operator} ${f.values ?? ""}`;
+  else for (const f of t.filters) ws.getCell(r++, 1).value = `${f.field} ${f.operator} ${f.values.join(", ")}`;
   r++;
   const header = r;
   d.columns.forEach((c, i) => {
@@ -119,10 +115,11 @@ function writeTable(book: ExcelJS.Workbook, ws: ExcelJS.Worksheet, d: TableData,
     cell.value = c.name;
     cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF203247" } };
-    ws.getColumn(i + 1).width = c.width ?? Math.min(40, Math.max(10, c.name.length + 4));
-    if (c.format) ws.getColumn(i + 1).numFmt = c.format;
+    ws.getColumn(i + 1).width = Math.min(40, Math.max(12, c.name.length + 4));
+    const format = Object.entries(ctx.formats).find(([k]) => sameColumn(k, c.name))?.[1];
+    if (format) ws.getColumn(i + 1).numFmt = format;
   });
-  const cols = t.table.query ? [] : t.columns;
+  const cols = t.body ? [] : [...t.columns.filter((c) => c.kind === "group"), ...t.columns.filter((c) => c.kind === "value")];
   const groups = cols.map((c, i) => ({ c, i })).filter((x) => x.c.kind === "group");
   d.rows.forEach((values, k) => {
     const rr = header + 1 + k;
@@ -153,8 +150,8 @@ function writeTable(book: ExcelJS.Workbook, ws: ExcelJS.Worksheet, d: TableData,
       cell.border = { top: { style: "thin" } };
     });
   }
-  for (const f of d.formats) {
-    const i = d.columns.findIndex((c) => c.name.toLowerCase() === f.column_name.toLowerCase());
+  for (const f of ctx.conditional) {
+    const i = d.columns.findIndex((c) => sameColumn(c.name, String(f.column ?? "")));
     if (i >= 0 && d.rows.length) conditional(ws, `${colLetter(i)}${header + 1}:${colLetter(i)}${last}`, f);
   }
   ws.views = [{ state: "frozen", ySplit: header }];
@@ -180,40 +177,50 @@ function rawFormula(expression: string, groups: { column: string; ref: string }[
   return groups.length ? `${name}(${target},${crit})` : `${name.replace(/IFS$/, "")}(${target})`;
 }
 
-/** The analysis's workbook. */
-export async function analysisXlsx(analysisId: number): Promise<Uint8Array> {
-  const analysis = row<{ title: string }>("SELECT title FROM analysis WHERE id = ?", analysisId);
-  if (!analysis) throw new Error(`No analysis ${analysisId}`);
-  const tables = rows<{ id: number }>("SELECT id FROM analysis_table WHERE analysis_id = ? ORDER BY position, id", analysisId);
+/** An analysis page's workbook: a sheet per query used by its tables, charts and figures. */
+export async function analysisXlsx(project: ProjectRow, source: string, title: string): Promise<Uint8Array> {
+  const page = checkMdx(source);
+  if (page.errors.length) throw new Error(`The page has errors: ${page.errors.join("; ")}`);
   const book = new ExcelJS.Workbook();
   book.creator = "Assistant";
   const used = new Set<string>();
   const models = new Map<number, { id: string; name: string }>();
-  const rawSheets = new Map<number, { name: string; columns: string[] }>();
-  for (const { id } of tables) {
-    const t = tableRows(id);
-    const d = await tableData(id);
-    const ws = book.addWorksheet(sheetName(t.table.name, used));
-    let ctx: Parameters<typeof writeTable>[4] = {};
-    if (t.source?.type === "semantic_model" && t.source.dataset_id) {
-      const ds = row<{ pbi_id: string; name: string }>("SELECT pbi_id, name FROM dataset WHERE id = ?", t.source.dataset_id)!;
-      models.set(t.source.dataset_id, { id: ds.pbi_id, name: ds.name });
-      ctx = { connection: connectionName(ds) };
-    } else if (t.source?.raw_table) {
-      if (!rawSheets.has(t.source.id)) {
-        const names = sqlite.query(`SELECT * FROM ${t.source.raw_table} LIMIT 0`).columnNames;
-        const raw = book.addWorksheet(sheetName(`Data ${t.source.name}`, used));
-        raw.addRow(names).font = { bold: true };
-        for (const values of sqlite.query(`SELECT * FROM ${t.source.raw_table}`).values() as unknown[][]) raw.addRow(values as ExcelJS.CellValue[]);
-        rawSheets.set(t.source.id, { name: raw.name, columns: names });
-      }
-      ctx = { rawSheet: rawSheets.get(t.source.id)!.name, rawColumns: rawSheets.get(t.source.id)!.columns };
+  const rawSheets = new Map<string, { name: string; columns: string[] }>();
+  const all = components(page.nodes);
+  for (const q of page.queries) {
+    const shown = all.filter((c) => c.name !== "Query" && c.props.query === q.name);
+    // The formats and the names given where the query is shown.
+    const formats: Record<string, string> = {};
+    const conditional: Conditional[] = [];
+    for (const c of shown) {
+      if (c.props.formats && typeof c.props.formats === "object") Object.assign(formats, c.props.formats);
+      if (typeof c.props.format === "string") for (const n of c.name === "Chart" ? splitList(c.props.y) : columnsNamed(c).slice(0, 1)) formats[n] ??= c.props.format;
+      if (Array.isArray(c.props.conditional)) conditional.push(...(c.props.conditional as Conditional[]));
     }
-    writeTable(book, ws, d, t, ctx);
+    const name = (shown.map((c) => c.props.title).find((t) => typeof t === "string" && t) as string | undefined) ?? q.name;
+    const d = await queryData(project, q);
+    const ws = book.addWorksheet(sheetName(name, used));
+    let ctx: { connection?: string; rawSheet?: string; rawColumns?: string[] } = {};
+    if (q.model) {
+      const ds = modelNamed(q.model);
+      models.set(ds.id, { id: ds.pbi_id, name: ds.name });
+      ctx = { connection: connectionName(ds) };
+    } else if (!q.body) {
+      const file = q.files[0];
+      if (!rawSheets.has(file)) {
+        const { db } = await fileTables(project, [file]);
+        const stmt = db.query("SELECT * FROM data");
+        const raw = book.addWorksheet(sheetName(`Data ${file.split("/").pop()}`, used));
+        const rows = stmt.values() as unknown[][];
+        raw.addRow(stmt.columnNames).font = { bold: true };
+        for (const values of rows) raw.addRow(values as ExcelJS.CellValue[]);
+        rawSheets.set(file, { name: raw.name, columns: stmt.columnNames });
+      }
+      ctx = { rawSheet: rawSheets.get(file)!.name, rawColumns: rawSheets.get(file)!.columns };
+    }
+    writeTable(book, ws, d, q, name, { ...ctx, formats, conditional });
   }
-  if (!tables.length) book.addWorksheet("Analysis").getCell("A1").value = analysis.title;
+  if (!page.queries.length) book.addWorksheet("Analysis").getCell("A1").value = title;
   const data = new Uint8Array(await book.xlsx.writeBuffer());
   return withConnections(data, [...models.values()]);
 }
-
-export { valueDax };

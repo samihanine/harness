@@ -1,62 +1,46 @@
 /**
- * The Excel screen's tools: a workbook the user uploaded, changed freely — data, formulas, structure and formats — in
- * few calls: the outline first, then read only the ranges needed (or find a text), then every change of a step in ONE
- * edit_excel call (all applied or none, each call undoable). Formulas stay formulas (Excel computes them on opening).
+ * The Excel files of the project, changed freely — data, formulas, structure and formats — in few calls: the outline
+ * first, then read only the ranges needed (or find a text), then every change of a step in ONE edit_excel call (all
+ * applied or none, a version each). Formulas stay formulas (Excel computes them on opening); charts, pivot tables and
+ * slicers of the file are kept (server/workbook/keep.ts).
  */
 import { z } from "zod";
-import { row } from "@server/db";
-import { readStoredFile } from "@server/files";
-import { applyOps, createWorkbook, findCells, forgetBook, loadBook, outlineBook, readRanges, saveBook, undoBook, type Op } from "@server/workbook/engine";
-import { adoptItem } from "../db/sql";
-import { manyItems, tool, type ToolContext } from "../tool";
+import { cleanPath, resolvePath } from "@server/projects";
+import { changeBook, findCells, loadBook, outlineBook, readRanges, type Op } from "@server/workbook/engine";
+import { changing } from "../files/common";
+import { tool, type ToolContext } from "../tool";
 
-/** The workbook the tool works on: the one given, else the conversation's (or the last one it made). */
-function workbookOf(ctx: ToolContext, id?: number, write = false) {
-  const made = ctx.writable.filter((w) => "kind" in w && w.kind === "workbook").map((w) => Number((w as { id: number }).id));
-  const wanted = id ?? (ctx.item?.kind === "workbook" ? ctx.item.id : made[made.length - 1]);
-  if (!wanted) throw new Error("No workbook here: the user uploads one on the Excel screen, or make one with create_workbook (an attached file, or empty).");
-  const r = row<{ owner_id: number }>("SELECT owner_id FROM workbook WHERE id = ?", wanted);
-  if (!r || r.owner_id !== ctx.userId) throw new Error(`Workbook ${wanted} is not one of the user's.`);
-  if (write && !made.includes(wanted)) throw new Error(`Workbook ${wanted} cannot be changed in this conversation.`);
-  return wanted;
+const file = z.string().describe("The .xlsx's path in the project.");
+/** An Excel file of the project. */
+function bookPath(ctx: ToolContext, path: string) {
+  const p = cleanPath(path);
+  if (!/\.(xlsx|xlsm)$/i.test(p)) throw new Error(`${p} is not an .xlsx (an old .xls: convert it with a script or ask the user to save it as .xlsx).`);
+  return { path: p, abs: resolvePath(ctx.project, p) };
 }
-
-export const createWorkbookTool = tool({
-  name: "create_workbook",
-  description: "Make a workbook for this conversation: from an Excel file attached in the chat (its file id), or empty. It becomes the conversation's workbook (excel_outline, edit_excel).",
-  args: z.object({ name: z.string().trim().min(1).max(120), file_id: z.string().optional() }),
-  changes: true,
-  async run(a, ctx) {
-    if (ctx.item && !manyItems(ctx)) throw new Error(`This conversation already works on ${ctx.item.kind} ${ctx.item.id}: a new workbook is made in a new conversation.`);
-    const data = a.file_id ? (await readStoredFile(a.file_id.replace(/^file:/, ""))).data : undefined;
-    const id = await createWorkbook(a.name, ctx.userId, data);
-    adoptItem(ctx, { kind: "workbook", id });
-    return `Workbook ${id} "${a.name}" made${data ? " from the file" : " (one empty sheet)"}.\n${outlineBook(await loadBook(id))}`;
-  },
-});
+const opened = (abs: string, path: string) => loadBook(abs).catch((e) => { throw (e as { code?: string }).code === "ENOENT" ? new Error(`No file ${path}: create_document type excel makes one.`) : e; });
 
 export const excelOutline = tool({
   name: "excel_outline",
-  description: "The workbook in short: its sheets (used range, formulas, frozen panes, filters, merges, conditional formats, column widths) and each sheet's first rows. Start here.",
-  args: z.object({ workbook_id: z.number().int().optional(), sheet: z.string().optional().describe("One sheet only."), rows: z.number().int().min(1).max(40).optional().describe("How many first rows per sheet (default 6).") }),
+  description: "An Excel file in short: its sheets (used range, formulas, frozen panes, filters, merges, conditional formats, column widths) and each sheet's first rows. Start here.",
+  args: z.object({ path: file, sheet: z.string().optional().describe("One sheet only."), rows: z.number().int().min(1).max(40).optional().describe("How many first rows per sheet (default 6).") }),
   async run(a, ctx) {
-    return outlineBook(await loadBook(workbookOf(ctx, a.workbook_id)), { sheet: a.sheet, rows: a.rows });
+    return outlineBook(await opened(bookPath(ctx, a.path).abs, a.path), { sheet: a.sheet, rows: a.rows });
   },
 });
 
 export const readExcel = tool({
   name: "read_excel",
   description:
-    "Read ranges of the workbook in ONE call: each non-empty cell as A1=value (a formula as =… → its last result); `styles` adds each cell's format (font, fill, number format, alignment, borders). Ranges: \"Sheet!A1:F40\", \"A:C\" (whole columns, as far as used), \"5:9\". Or `find` a text in every cell (value or formula). Read only what you need.",
+    "Read ranges of an Excel file in ONE call: each non-empty cell as A1=value (a formula as =… → its last result); `styles` adds each cell's format (font, fill, number format, alignment, borders). Ranges: \"Sheet!A1:F40\", \"A:C\" (whole columns, as far as used), \"5:9\". Or `find` a text in every cell (value or formula). Read only what you need.",
   args: z.object({
-    workbook_id: z.number().int().optional(),
+    path: file,
     sheet: z.string().optional().describe("The sheet of ranges without a sheet name (default: the first)."),
     ranges: z.array(z.string()).max(20).default([]),
     styles: z.boolean().optional(),
     find: z.string().optional(),
   }),
   async run(a, ctx) {
-    const book = await loadBook(workbookOf(ctx, a.workbook_id));
+    const book = await opened(bookPath(ctx, a.path).abs, a.path);
     const parts = [a.ranges.length ? readRanges(book, a.ranges, { sheet: a.sheet, styles: a.styles }) : "", a.find ? findCells(book, a.find, a.sheet) : ""].filter(Boolean);
     return parts.join("\n\n") || "Give ranges or find.";
   },
@@ -112,39 +96,22 @@ const op = z.object({
 export const editExcel = tool({
   name: "edit_excel",
   description:
-    "Change the workbook: a list of operations applied in order, ALL or none (the first that fails says why; nothing is saved), then saved as a new version (undo_excel goes back). Data: set (rows of values / formulas from a cell), fill_formula, clear, copy, sort, replace. Structure: insert_/delete_rows / _columns (formulas follow), add_sheet (empty or a copy), rename_sheet (formulas follow), delete_sheet, sheet (hide, tab color, place, gridlines, zoom), merge / unmerge, freeze, filter, hide rows / columns, validation (drop-downs), name (defined names), comment, link. Formats: style (font, fill, number format, alignment, wrap, borders), column_width (or auto), row_height, conditional_format. Put every change of a step in ONE call.",
-  args: z.object({ workbook_id: z.number().int().optional(), operations: z.array(op).min(1).max(200) }),
+    "Change an Excel file: a list of operations applied in order, ALL or none (the first that fails says why; nothing is saved), then saved as a version (undo_changes goes back). Its charts, pivot tables, slicers and macros are kept and follow the rows and columns moved (pivot tables refresh when Excel opens the file). Data: set (rows of values / formulas from a cell), fill_formula, clear, copy, sort, replace. Structure: insert_/delete_rows / _columns (formulas follow), add_sheet (empty or a copy), rename_sheet (formulas follow), delete_sheet, sheet (hide, tab color, place, gridlines, zoom), merge / unmerge, freeze, filter, hide rows / columns, validation (drop-downs), name (defined names), comment, link. Formats: style (font, fill, number format, alignment, wrap, borders), column_width (or auto), row_height, conditional_format. Put every change of a step in ONE call.",
+  args: z.object({ path: file, operations: z.array(op).min(1).max(200) }),
   changes: true,
   async run(a, ctx) {
-    const id = workbookOf(ctx, a.workbook_id, true);
+    const { path, abs } = bookPath(ctx, a.path);
+    await opened(abs, path);
     ctx.status("Changing the workbook…");
-    const book = await loadBook(id);
     const ops = a.operations.map((o) => (o.op === "freeze" ? { ...o, rows: o.rows === undefined ? undefined : Number(o.rows) } : o.op === "row_height" || o.op === "hide" ? { ...o, rows: o.rows === undefined ? undefined : String(o.rows) } : o)) as unknown as Op[];
-    let done: string[];
-    try {
-      done = applyOps(book, ops);
-    } catch (e) {
-      // Refused: the file was not written; the half-changed workbook in memory is dropped.
-      forgetBook(id);
-      throw e;
-    }
-    const version = await saveBook(id, book);
-    ctx.effect("workbook", { id, version });
-    return `Saved (version ${version}): ${done.join("; ")}.`;
+    const { value } = await changing(ctx, `Edit ${path}`, [path], () =>
+      changeBook(abs, ops).catch((e) => {
+        if (/^(EBUSY|EPERM|EACCES)$/.test((e as { code?: string }).code ?? "")) throw new Error(`${path} is open in Excel, which locks it: ask the user to close it there, then try again.`);
+        throw e;
+      }),
+    );
+    return `Saved ${path}: ${value.done.join("; ")}.${value.lost.length ? ` NOT kept (this library cannot write them): ${value.lost.join(", ")} — tell the user (undo_changes brings the file back).` : ""}`;
   },
 });
 
-export const undoExcel = tool({
-  name: "undo_excel",
-  description: "Take back the last edit_excel call(s) of the workbook (the earlier version comes back whole).",
-  args: z.object({ workbook_id: z.number().int().optional(), steps: z.number().int().min(1).max(10).optional() }),
-  changes: true,
-  async run(a, ctx) {
-    const id = workbookOf(ctx, a.workbook_id, true);
-    const version = await undoBook(id, a.steps ?? 1);
-    ctx.effect("workbook", { id, version });
-    return `Back to version ${version}.`;
-  },
-});
-
-export const EXCEL_TOOLS = [excelOutline, readExcel, editExcel, undoExcel];
+export const EXCEL_TOOLS = [excelOutline, readExcel, editExcel];

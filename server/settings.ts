@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { freshestCredentials } from "./llm/maia-web";
-import { SCREENS, type Provider, type PublicSettings, type ScreenId, type SettingsPatch } from "@shared/types";
+import type { Provider, PublicSettings, SettingsPatch } from "@shared/types";
 
 export const DATA_DIR = process.env.HUB_DATA_DIR ?? join(process.cwd(), ".local");
 const FILE = join(DATA_DIR, "settings.json");
@@ -31,12 +31,13 @@ function loadDotEnv() {
 loadDotEnv();
 
 export type Settings = {
-  general: { primaryColor: string; screens: Record<ScreenId, boolean>; mascot: boolean };
+  general: { primaryColor: string; mascot: boolean };
   ai: {
     provider: Provider;
     model: string;
     effort: "low" | "medium" | "high";
     maxSteps: number;
+    scripts: "ask" | "allow";
     anthropicKey: string;
     maia: { url: string; clientId: string; clientSecret: string; maison: string; useCaseId: string; environment: string };
     /** MAIA web: the pasted .env text with the Okta tokens (server/llm/maia-web.ts). */
@@ -52,12 +53,13 @@ const env = process.env;
 const num = (v: string | undefined, d: number) => (v && !Number.isNaN(Number(v)) ? Number(v) : d);
 /** The defaults: the .env file / environment, else the app's own. */
 const defaults = (): Settings => ({
-  general: { primaryColor: env.HUB_PRIMARY_COLOR || "#b39251", screens: Object.fromEntries(SCREENS.map((s) => [s, true])) as Record<ScreenId, boolean>, mascot: env.HUB_MASCOT !== "false" },
+  general: { primaryColor: env.HUB_PRIMARY_COLOR || "#b39251", mascot: env.HUB_MASCOT !== "false" },
   ai: {
     provider: (env.HUB_AI_PROVIDER as Provider) || (env.MAIA_CLIENT_ID ? "maia" : "anthropic"),
     model: env.HUB_AI_MODEL || (env.MAIA_CLIENT_ID ? "claude-sonnet-5-5" : "claude-opus-5-5"),
     effort: (env.HUB_AI_EFFORT as Settings["ai"]["effort"]) || "medium",
-    maxSteps: num(env.HUB_AI_MAX_STEPS, 40),
+    maxSteps: num(env.HUB_AI_MAX_STEPS, 60),
+    scripts: env.HUB_AI_SCRIPTS === "allow" ? "allow" : "ask",
     anthropicKey: env.ANTHROPIC_API_KEY ?? env.CLAUDE_API_KEY ?? "",
     maia: { url: env.MAIA_URL || "https://genapi.lvmh.com", clientId: env.MAIA_CLIENT_ID ?? "", clientSecret: env.MAIA_CLIENT_SECRET ?? "", maison: env.MAIA_MAISON || "GRP", useCaseId: env.MAIA_USE_CASE || "hub", environment: env.MAIA_ENVIRONMENT || "PRD" },
     maiaWeb: { env: env.VITE_MAIA_BEARER && env.VITE_MAIA_TOKENID ? `VITE_MAIA_BEARER=${env.VITE_MAIA_BEARER}\nVITE_MAIA_TOKENID=${env.VITE_MAIA_TOKENID}` : "" },
@@ -136,6 +138,7 @@ export async function publicSettings(): Promise<PublicSettings> {
       model: s.ai.model,
       effort: s.ai.effort,
       maxSteps: s.ai.maxSteps,
+      scripts: s.ai.scripts,
       anthropic: { keySet: !!s.ai.anthropicKey },
       maia: { url: s.ai.maia.url, clientIdSet: !!s.ai.maia.clientId, clientSecretSet: !!s.ai.maia.clientSecret, maison: s.ai.maia.maison, useCaseId: s.ai.maia.useCaseId, environment: s.ai.maia.environment },
       maiaWeb: (() => {

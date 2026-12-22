@@ -4,22 +4,22 @@
  * may see, without the columns kept for the files only (`raw`). Writes go through the views (INSTEAD OF triggers) and
  * every changed row is noted (temp triggers on the real tables, before and after), so a batch of statements is one
  * transaction that is checked before it is kept:
- * - each changed row must belong to an element the caller may change (the report, presentation or analysis of the
- *   conversation, its own state rows, the user's layouts…) — else nothing is kept;
+ * - each changed row must belong to an element the caller may change (the user's layouts, in the Library's grid their
+ *   library items) — else nothing is kept;
  * - the element's checks run in the transaction (names, fields against the model, format names, types…), then its
- *   effects after (the report written to Power BI, the slides drawn, the view applied on screen); a failing effect
+ *   effects after (the screens told, a Teams assistant's settings taken); a failing effect
  *   undoes the batch.
  * Every batch is kept in `change`: undo puts it back.
  */
 import { Database } from "bun:sqlite";
-import { DB_FILE, rows as mainRows, run as mainRun, sqlite } from "./index";
+import { DB_FILE, rows as mainRows, sqlite } from "./index";
 
-export type ElementKind = "report" | "dataset" | "presentation" | "analysis" | "layout" | "resource" | "conversation" | "messenger" | "workbook";
+export type ElementKind = "report" | "dataset" | "layout" | "resource" | "messenger";
 export type Row = Record<string, any>;
 export type Change = { table: string; rowid: number; op: "insert" | "update" | "delete"; before?: Row; after?: Row; element?: { kind: ElementKind; id: number | string } };
 /**
  * What a caller may change: one element; the elements the user owns (all, or of some kinds: the Library's grid); or
- * only elements created in the same batch (a screen with nothing chosen yet creates its presentation, analysis…).
+ * only elements created in the same batch.
  */
 export type Writable = { kind: ElementKind; id: number | string } | { owned: true; kinds?: ElementKind[] } | { created: true; kinds: ElementKind[] };
 export type HookContext = { userId: number; conversationId?: string; batch: string; status?: (label: string) => void; effect?: (name: string, data?: unknown) => void; browser?: (action: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -46,8 +46,6 @@ type TableAccess = {
 const ownDataset = "dataset_id IN (SELECT id FROM main.dataset WHERE public = 1 OR owner_id = $u)";
 const ownReport = "report_id IN (SELECT id FROM main.report WHERE public = 1 OR owner_id = $u)";
 const ownConversation = "conversation_id IN (SELECT id FROM main.conversation WHERE owner_id = $u)";
-const ownPresentation = "presentation_id IN (SELECT id FROM main.presentation WHERE owner_id = $u)";
-const ownAnalysis = "analysis_id IN (SELECT id FROM main.analysis WHERE owner_id = $u)";
 const ownMessenger = "messenger_id IN (SELECT id FROM main.messenger WHERE owner_id = $u)";
 const reportPart = (column = "report_id") => ({ kind: "report" as const, column });
 
@@ -59,7 +57,8 @@ export const TABLES: Record<string, TableAccess> = {
   measure: { visible: ownDataset, readOnly: true },
   relationship: { visible: ownDataset, readOnly: true },
   hierarchy: { visible: ownDataset, readOnly: true },
-  report: { visible: "public = 1 OR owner_id = $u", element: reportPart("id"), hidden: [] },
+  // A Builder report's own row (kind "pbix": its folder and its preview's ids) is the app's plumbing, not a library item.
+  report: { visible: "kind = 'library' AND (public = 1 OR owner_id = $u)", element: reportPart("id"), hidden: ["folder", "file_id", "live"] },
   page: { visible: ownReport, element: reportPart(), hidden: ["raw"] },
   visual: { visible: ownReport, element: reportPart(), hidden: ["raw"] },
   visual_field: { visible: ownReport, element: reportPart(), hidden: ["raw"] },
@@ -68,24 +67,9 @@ export const TABLES: Record<string, TableAccess> = {
   filter: { visible: ownReport, element: reportPart(), hidden: ["raw"] },
   bookmark: { visible: ownReport, element: reportPart(), hidden: ["raw"] },
   report_measure: { visible: ownReport, element: reportPart() },
-  report_state: { visible: ownConversation, element: { kind: "conversation", column: "conversation_id" }, hidden: ["bookmark"] },
-  report_state_filter: { visible: ownConversation, element: { kind: "conversation", column: "conversation_id" } },
-  presentation_state: { visible: ownConversation, element: { kind: "conversation", column: "conversation_id" } },
-  analysis_state: { visible: ownConversation, element: { kind: "conversation", column: "conversation_id" } },
-  presentation: { visible: "owner_id = $u", element: { kind: "presentation", column: "id" } },
-  slide: { visible: ownPresentation, element: { kind: "presentation", column: "presentation_id" } },
-  slide_visual: { visible: ownPresentation, element: { kind: "presentation", column: "presentation_id" } },
-  slide_visual_filter: { visible: ownPresentation, element: { kind: "presentation", column: "presentation_id" } },
   layout: { visible: "public = 1 OR owner_id = $u", element: { kind: "layout", column: "id" } },
   layout_element: { visible: "layout_id IN (SELECT id FROM main.layout WHERE public = 1 OR owner_id = $u)", element: { kind: "layout", column: "layout_id" } },
-  analysis: { visible: "owner_id = $u", element: { kind: "analysis", column: "id" } },
-  source: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
-  analysis_table: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
-  analysis_column: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
-  analysis_filter: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
-  analysis_format: { visible: ownAnalysis, element: { kind: "analysis", column: "analysis_id" } },
-  workbook: { visible: "owner_id = $u", element: { kind: "workbook", column: "id" } },
-  conversation: { visible: "owner_id = $u", element: { kind: "conversation", column: "id" }, hidden: ["view"] },
+  conversation: { visible: "owner_id = $u", readOnly: true, hidden: ["tabs", "claude_session"] },
   message: { visible: ownConversation, readOnly: true },
   document: { visible: "owner_id = $u", readOnly: true },
   resource: { visible: "public = 1 OR owner_id = $u", element: { kind: "resource", column: "id" } },
@@ -96,7 +80,7 @@ export const TABLES: Record<string, TableAccess> = {
   format_catalog: { visible: "1", readOnly: true },
 };
 /** Tables that exist but are nobody's business in SQL (tokens, sessions, files' leftovers, undo, migrations). */
-const SEALED = ["session", "ms_token", "report_part", "change", "_migration"];
+const SEALED = ["session", "ms_token", "report_part", "change", "project", "revision", "revision_file", "_migration"];
 
 type ColumnInfo = { name: string; type: string; notnull: number; dflt_value: string | null; pk: number };
 const columnsCache = new Map<string, ColumnInfo[]>();
@@ -107,7 +91,7 @@ export const columnsOf = (table: string) => {
 
 /* --------------------------------- Each user's connection --------------------------------- */
 
-const connections = new Map<number, { conn: Database; at: number; raw: Set<string> }>();
+const connections = new Map<number, { conn: Database; at: number }>();
 setInterval(() => {
   for (const [u, c] of connections) if (Date.now() - c.at > 20 * 60_000) (c.conn.close(), connections.delete(u));
 }, 60_000).unref?.();
@@ -146,21 +130,12 @@ function connectionOf(userId: number) {
     const conn = new Database(DB_FILE);
     conn.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 8000;");
     prepare(conn, userId);
-    c = { conn, at: 0, raw: new Set() };
+    c = { conn, at: 0 };
     connections.set(userId, c);
   }
   c.at = Date.now();
-  // The raw data tables of the user's analyses (uploaded sheets), as views too.
-  const raw = mainRows<{ raw_table: string }>("SELECT raw_table FROM source WHERE raw_table IS NOT NULL AND analysis_id IN (SELECT id FROM analysis WHERE owner_id = ?)", userId).map((r) => r.raw_table);
-  for (const t of raw) if (!c.raw.has(t) && /^raw_\d+$/.test(t)) (c.conn.exec(`CREATE TEMP VIEW IF NOT EXISTS ${t} AS SELECT * FROM main.${t}`), c.raw.add(t));
   return c;
 }
-
-/** Forgets a user's connection (after the schema of raw tables changed under it). */
-export const resetConnection = (userId: number) => {
-  connections.get(userId)?.conn.close();
-  connections.delete(userId);
-};
 
 /* ------------------------------------- Checks ------------------------------------- */
 
@@ -169,32 +144,30 @@ const FORBIDDEN = /\b(attach|detach|pragma|vacuum|reindex|analyze|load_extension
 /** The statement without comments and string literals (for the checks). */
 const bare = (s: string) => s.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ").replace(/'(?:[^']|'')*'/g, "''");
 
-function checkStatement(s: string, rawAllowed: Set<string>) {
+function checkStatement(s: string) {
   const b = bare(s);
   const bad = b.match(FORBIDDEN);
   if (bad) throw new Error(`"${bad[0]}" is not allowed: only SELECT, INSERT, UPDATE and DELETE on the tables (describe_tables lists them).`);
-  for (const m of b.matchAll(/\braw_\d+\b/gi)) if (!rawAllowed.has(m[0].toLowerCase())) throw new Error(`No table ${m[0]}: the raw tables are the analyses' sources (source.raw_table).`);
   for (const t of SEALED) if (new RegExp(`\\b${t}\\b`, "i").test(b) && !TABLES[t]) throw new Error(`No table ${t}.`);
 }
 
 /* ----------------------------------- Hooks by element ----------------------------------- */
 
 const hooks = new Map<ElementKind, Hook[]>();
-/** An element's checks and effects (server/builder, server/presenter…): registered once at start. */
+/** An element's checks and effects (server/elements/*): registered once at start. */
 export function onChange(kind: ElementKind, hook: Hook) {
   hooks.set(kind, [...(hooks.get(kind) ?? []), hook]);
 }
 
 function owns(conn: Database, kind: ElementKind, id: number | string, userId: number, gone?: Map<string, Row>) {
-  const table = kind === "conversation" ? "conversation" : kind;
   // An element removed by this batch: its owner as it was.
-  const r = conn.query<{ owner_id: number | null }, [number | string]>(`SELECT owner_id FROM main.${q(table)} WHERE id = ?`).get(id) ?? (gone?.get(`${table}:${id}`) as { owner_id: number | null } | undefined);
+  const r = conn.query<{ owner_id: number | null }, [number | string]>(`SELECT owner_id FROM main.${q(kind)} WHERE id = ?`).get(id) ?? (gone?.get(`${kind}:${id}`) as { owner_id: number | null } | undefined);
   return !!r && r.owner_id === userId;
 }
 
 /** The rows removed by the batch, by table and id: their children removed with them are part of that removal. */
 const removedRows = (changes: Change[]) => new Map(changes.filter((c) => c.op === "delete" && c.before?.id !== undefined).map((c) => [`${c.table}:${c.before!.id}`, c.before!]));
-const PARENTS: [string, string][] = [["report_id", "report"], ["dataset_id", "dataset"], ["presentation_id", "presentation"], ["slide_id", "slide"], ["analysis_id", "analysis"], ["page_id", "page"], ["visual_id", "visual"], ["layout_id", "layout"], ["table_id", "model_table"], ["source_id", "source"], ["slide_visual_id", "slide_visual"]];
+const PARENTS: [string, string][] = [["report_id", "report"], ["dataset_id", "dataset"], ["page_id", "page"], ["visual_id", "visual"], ["layout_id", "layout"], ["table_id", "model_table"], ["messenger_id", "messenger"]];
 /** A row removed, or unlinked (set null), because its parent is removed in the same batch (the database's cascade). */
 const cascaded = (c: Change, gone: Map<string, Row>) =>
   (c.op === "delete" && PARENTS.some(([col, table]) => c.before?.[col] != null && gone.has(`${table}:${c.before[col]}`) && !(c.table === table))) ||
@@ -277,7 +250,6 @@ export function quoteValues(sql: string) {
 export async function runSql(statements: string[], o: SqlOptions): Promise<SqlResult> {
   const c = connectionOf(o.userId);
   const conn = c.conn;
-  const rawAllowed = new Set([...c.raw].map((t) => t.toLowerCase()));
   const maxRows = o.maxRows ?? 200;
   const results: StatementResult[] = [];
   const batch = crypto.randomUUID();
@@ -288,7 +260,7 @@ export async function runSql(statements: string[], o: SqlOptions): Promise<SqlRe
   try {
     conn.exec("DELETE FROM _change");
     for (const s of statements.map((x) => x.trim().replace(/;\s*$/, "")).filter(Boolean)) {
-      checkStatement(s, rawAllowed);
+      checkStatement(s);
       let stmt;
       try {
         stmt = conn.query(s);
@@ -337,7 +309,6 @@ export async function runSql(statements: string[], o: SqlOptions): Promise<SqlRe
   }
   if (!changes.length) return { results, changes, warnings, notes: [] };
   keepBatch(batch, o.conversationId, changes);
-  touch(changes);
   const notes: string[] = [];
   try {
     for (const kind of new Set(changes.map((x) => x.element?.kind).filter(Boolean) as ElementKind[]))
@@ -350,14 +321,6 @@ export async function runSql(statements: string[], o: SqlOptions): Promise<SqlRe
     throw new Error(`${e instanceof Error ? e.message : String(e)} — the change was undone.`);
   }
   return { results, changes, batch, warnings, notes };
-}
-
-/** The top elements changed: their updated_at set to now. */
-function touch(changes: Change[]) {
-  for (const kind of ["report", "presentation", "analysis"] as const) {
-    const ids = [...new Set(changes.filter((c) => c.element?.kind === kind).map((c) => c.element!.id))];
-    for (const id of ids) mainRun(`UPDATE ${kind} SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id);
-  }
 }
 
 function keepBatch(batch: string, conversationId: string | undefined, changes: Change[]) {

@@ -3,15 +3,21 @@
  * people talking among themselves (no answer), its own message never answered. Needs the AI and a Power BI sign-in
  * (the model below must be readable).  bun scripts/checks/teams-mock.ts
  */
+import { readdir } from "node:fs/promises";
+import { folderOfMessenger } from "@server/projects";
 import { useTeamsApi, type TeamsMessage } from "@server/teams/api";
 import { createTeams, teamsTick, updateTeams } from "@server/teams/bot";
 import { closeBrowser } from "@server/capture/browser";
 import { asUser, row, run } from "@server/db";
-import { defaultUserId } from "@server/ms/auth";
+import { defaultUserId, userOf } from "@server/ms/auth";
 
-const userId = defaultUserId();
+// A throwaway database: no Power BI, the figures are refused but the rest answers.
+const userId = defaultUserId() ?? (process.env.HUB_DB ? userOf("teams-check@local") : undefined);
 if (!userId) throw new Error("Sign in first (bun dev, Settings › Power BI).");
 const MODEL = "eda77871-2401-4255-ba6c-2fc3c66902a1";
+const { settings } = await import("@server/settings");
+if (process.env.HUB_PROVIDER) (await settings()).ai.provider = process.env.HUB_PROVIDER as never;
+if (process.env.HUB_MODEL) (await settings()).ai.model = process.env.HUB_MODEL;
 const datasetId = row<{ id: number }>("SELECT id FROM dataset WHERE pbi_id = ?", MODEL)?.id
   ?? Number(run("INSERT INTO dataset (name, pbi_id, description, owner_id) VALUES ('Revenue Opportunities', ?, 'Le pipeline commercial.', ?)", MODEL, userId).lastInsertRowid);
 const messages: TeamsMessage[] = [];
@@ -31,7 +37,7 @@ useTeamsApi({
   },
 });
 const { id } = await asUser(userId, () => createTeams(userId));
-await updateTeams({ enabled: true, chats: [{ id: "chat-1", name: "Équipe ventes" }], name: "Assistant", datasetIds: [datasetId], mode: "relevant" }, id, userId);
+await updateTeams({ enabled: true, chats: [{ id: "chat-1", name: "Équipe ventes" }], name: "Assistant", capabilities: { dax: true, gif: true, excel: true, powerpoint: false, powerbi: false }, datasetIds: [datasetId], mode: "relevant" }, id, userId);
 const turn = async (who: string, text: string) => {
   say(who, text);
   const before = sent.length;
@@ -42,6 +48,8 @@ try {
   await turn("Alice", "Assistant, quel est le revenu par région ?");
   await turn("Bob", "Quelqu'un vient au resto ce midi ?");
   await turn("Alice", "t'es vraiment trop fort Assistant 😄 merci j'ai ma réponse");
+  await turn("Alice", "Assistant, prépare un fichier CSV dans ton dossier avec nos objectifs : Paris 120, Milan 80. Ne l'envoie pas encore.");
+  console.log(`In its folder: ${(await asUser(userId, () => folderOfMessenger(Number(id)).then((f) => readdir(f.path, { recursive: true })))).join(", ")}`);
   await teamsTick(id, userId);
   console.log(`\n${sent.length} answers in all (its own messages never answered).`);
 } finally {

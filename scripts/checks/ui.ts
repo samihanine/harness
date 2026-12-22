@@ -1,6 +1,6 @@
 /** UI check: opens screens in a headless browser and saves screenshots to .local/ui-*.png. bun scripts/checks/ui.ts [route…] */
 import { chromium } from "playwright-core";
-const routes = process.argv.slice(2).length ? process.argv.slice(2) : ["/", "/trainer", "/settings"];
+const routes = process.argv.slice(2).length ? process.argv.slice(2) : ["/", "/library", "/settings"];
 const b = await chromium.launch({ executablePath: "/opt/pw-browsers/chromium" }).catch(() => chromium.launch());
 const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
 p.on("pageerror", (e) => console.log("pageerror", e.message));

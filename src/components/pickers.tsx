@@ -1,19 +1,16 @@
 /**
- * Choosing what a screen works on, from the database: the element in the screen's header (the address's `?item=`,
- * else the last one chosen here), checklists of library items (inspirations), and the dialog adding a report or a
+ * Choosing from the database: checklists of library items (a Teams assistant's), and the dialog adding a report or a
  * model to the library — any one the user can open in Power BI, found in their workspaces and apps or by a link.
  */
 import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, LibraryIcon, Loader2Icon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, LibraryIcon, Loader2Icon, PlusIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 import { datasetUrl, isPowerBiLink, parseLink, reportUrl } from "@shared/links";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { errorText, get } from "@/lib/api";
 import { useRows } from "@/lib/db";
-import { useItemParam } from "@/lib/params";
 import { cn } from "@/lib/utils";
 
 /** Several links in one text: separated by commas, spaces between them or new lines. */
@@ -64,61 +61,6 @@ const PAGE = 20;
 const noun = (kind: string) => (kind === "dataset" ? "semantic model" : kind);
 type Named = { id: number; name?: string; title?: string; description?: string | null };
 export const nameOf = (r: Named) => r.name ?? r.title ?? `#${r.id}`;
-
-/**
- * The element of a screen: a row of `table` (`where`: which ones), chosen in the address or last chosen here, else the
- * first one (`firstByDefault`). `select("")` shows none (to create one).
- */
-export function useElement<T extends Named>(screen: string, table: string, where?: Record<string, string | number>, firstByDefault = true) {
-  const { rows, error, loading } = useRows<T>(table, where, { limit: 1000 });
-  const [id, select] = useItemParam(`picked:${screen}:${table}`);
-  const list = [...(rows ?? [])].reverse();
-  const current = id === "" && !firstByDefault ? undefined : (list.find((r) => String(r.id) === id) ?? (firstByDefault && !id ? list[0] : undefined));
-  return { rows: list, current, select: (x: number | string) => select(String(x)), error, loading };
-}
-
-/** The picker in a screen's header: the rows, and (for the user's own work) create, rename, remove. */
-export function RowPicker<T extends Named>({ rows, current, onSelect, onCreate, createLabel, onRename, onDelete, empty, library }: { rows: T[]; current?: T; onSelect: (id: number) => void; onCreate?: () => void; createLabel?: string; onRename?: (r: T, name: string) => void; onDelete?: (r: T) => void; empty: string; /** "Manage in the library" (its tab). */ library?: string }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button className="flex max-w-[420px] items-center gap-1 rounded-full px-2 py-1 text-[15px] text-muted-foreground hover:bg-muted hover:text-foreground">
-          <span className="truncate">{current ? nameOf(current) : empty}</span>
-          <ChevronDownIcon className="size-4 shrink-0" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-[70vh] w-96 overflow-y-auto">
-        {rows.map((it) => (
-          <DropdownMenuItem key={it.id} onSelect={() => onSelect(it.id)} className="group items-start">
-            <CheckIcon className={cn("mt-0.5 size-4", it.id === current?.id ? "opacity-100" : "opacity-0")} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate">{nameOf(it)}</div>
-              {it.description && <div className="line-clamp-2 text-[11.5px] text-muted-foreground">{it.description}</div>}
-            </div>
-            {onRename && (
-              <button className="opacity-0 group-hover:opacity-100" aria-label="Rename" onClick={(e) => { e.stopPropagation(); const next = prompt("Name", nameOf(it)); if (next?.trim()) onRename(it, next.trim()); }}>
-                <PencilIcon className="size-3.5" />
-              </button>
-            )}
-            {onDelete && (
-              <button className="opacity-0 group-hover:opacity-100" aria-label="Remove" onClick={(e) => { e.stopPropagation(); if (confirm(`Remove "${nameOf(it)}"?`)) onDelete(it); }}>
-                <Trash2Icon className="size-3.5" />
-              </button>
-            )}
-          </DropdownMenuItem>
-        ))}
-        {!rows.length && <div className="px-2 py-1.5 text-[13px] text-muted-foreground">Nothing yet.</div>}
-        {(onCreate || library) && <DropdownMenuSeparator />}
-        {onCreate && <DropdownMenuItem onSelect={onCreate}><PlusIcon /> {createLabel ?? "New"}</DropdownMenuItem>}
-        {library && (
-          <DropdownMenuItem asChild>
-            <Link to="/library" search={{ tab: library } as never}><LibraryIcon /> Manage in the library</Link>
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
 
 /** Library rows to check (the inspirations a screen's assistant reads, a Teams assistant's reports…). */
 export function RowChecklist({ table, ids, setIds, title, hint, where }: { table: string; ids: number[]; setIds: (ids: number[]) => void; title: string; hint: string; where?: Record<string, string | number> }) {

@@ -10,15 +10,8 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as BuilderRouteImport } from './routes/builder'
-import { Route as ChatRouteImport } from './routes/chat'
-import { Route as ExcelRouteImport } from './routes/excel'
 import { Route as LibraryRouteImport } from './routes/library'
-import { Route as PresenterRouteImport } from './routes/presenter'
-import { Route as ScientistRouteImport } from './routes/scientist'
 import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as TeamsRouteImport } from './routes/teams'
-import { Route as TrainerRouteImport } from './routes/trainer'
 import { Route as IframePowerbiRouteImport } from './routes/iframe.powerbi'
 
 const IndexRoute = IndexRouteImport.update({
@@ -26,49 +19,14 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const BuilderRoute = BuilderRouteImport.update({
-  id: '/builder',
-  path: '/builder',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ChatRoute = ChatRouteImport.update({
-  id: '/chat',
-  path: '/chat',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ExcelRoute = ExcelRouteImport.update({
-  id: '/excel',
-  path: '/excel',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const LibraryRoute = LibraryRouteImport.update({
   id: '/library',
   path: '/library',
   getParentRoute: () => rootRouteImport,
 } as any)
-const PresenterRoute = PresenterRouteImport.update({
-  id: '/presenter',
-  path: '/presenter',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ScientistRoute = ScientistRouteImport.update({
-  id: '/scientist',
-  path: '/scientist',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const TeamsRoute = TeamsRouteImport.update({
-  id: '/teams',
-  path: '/teams',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const TrainerRoute = TrainerRouteImport.update({
-  id: '/trainer',
-  path: '/trainer',
   getParentRoute: () => rootRouteImport,
 } as any)
 const IframePowerbiRoute = IframePowerbiRouteImport.update({
@@ -79,97 +37,35 @@ const IframePowerbiRoute = IframePowerbiRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/builder': typeof BuilderRoute
-  '/chat': typeof ChatRoute
-  '/excel': typeof ExcelRoute
   '/library': typeof LibraryRoute
-  '/presenter': typeof PresenterRoute
-  '/scientist': typeof ScientistRoute
   '/settings': typeof SettingsRoute
-  '/teams': typeof TeamsRoute
-  '/trainer': typeof TrainerRoute
   '/iframe/powerbi': typeof IframePowerbiRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/builder': typeof BuilderRoute
-  '/chat': typeof ChatRoute
-  '/excel': typeof ExcelRoute
   '/library': typeof LibraryRoute
-  '/presenter': typeof PresenterRoute
-  '/scientist': typeof ScientistRoute
   '/settings': typeof SettingsRoute
-  '/teams': typeof TeamsRoute
-  '/trainer': typeof TrainerRoute
   '/iframe/powerbi': typeof IframePowerbiRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/builder': typeof BuilderRoute
-  '/chat': typeof ChatRoute
-  '/excel': typeof ExcelRoute
   '/library': typeof LibraryRoute
-  '/presenter': typeof PresenterRoute
-  '/scientist': typeof ScientistRoute
   '/settings': typeof SettingsRoute
-  '/teams': typeof TeamsRoute
-  '/trainer': typeof TrainerRoute
   '/iframe/powerbi': typeof IframePowerbiRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths:
-    | '/'
-    | '/builder'
-    | '/chat'
-    | '/excel'
-    | '/library'
-    | '/presenter'
-    | '/scientist'
-    | '/settings'
-    | '/teams'
-    | '/trainer'
-    | '/iframe/powerbi'
+  fullPaths: '/' | '/library' | '/settings' | '/iframe/powerbi'
   fileRoutesByTo: FileRoutesByTo
-  to:
-    | '/'
-    | '/builder'
-    | '/chat'
-    | '/excel'
-    | '/library'
-    | '/presenter'
-    | '/scientist'
-    | '/settings'
-    | '/teams'
-    | '/trainer'
-    | '/iframe/powerbi'
-  id:
-    | '__root__'
-    | '/'
-    | '/builder'
-    | '/chat'
-    | '/excel'
-    | '/library'
-    | '/presenter'
-    | '/scientist'
-    | '/settings'
-    | '/teams'
-    | '/trainer'
-    | '/iframe/powerbi'
+  to: '/' | '/library' | '/settings' | '/iframe/powerbi'
+  id: '__root__' | '/' | '/library' | '/settings' | '/iframe/powerbi'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  BuilderRoute: typeof BuilderRoute
-  ChatRoute: typeof ChatRoute
-  ExcelRoute: typeof ExcelRoute
   LibraryRoute: typeof LibraryRoute
-  PresenterRoute: typeof PresenterRoute
-  ScientistRoute: typeof ScientistRoute
   SettingsRoute: typeof SettingsRoute
-  TeamsRoute: typeof TeamsRoute
-  TrainerRoute: typeof TrainerRoute
   IframePowerbiRoute: typeof IframePowerbiRoute
 }
 
@@ -182,27 +78,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/builder': {
-      id: '/builder'
-      path: '/builder'
-      fullPath: '/builder'
-      preLoaderRoute: typeof BuilderRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/chat': {
-      id: '/chat'
-      path: '/chat'
-      fullPath: '/chat'
-      preLoaderRoute: typeof ChatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/excel': {
-      id: '/excel'
-      path: '/excel'
-      fullPath: '/excel'
-      preLoaderRoute: typeof ExcelRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/library': {
       id: '/library'
       path: '/library'
@@ -210,39 +85,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LibraryRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/presenter': {
-      id: '/presenter'
-      path: '/presenter'
-      fullPath: '/presenter'
-      preLoaderRoute: typeof PresenterRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/scientist': {
-      id: '/scientist'
-      path: '/scientist'
-      fullPath: '/scientist'
-      preLoaderRoute: typeof ScientistRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/settings': {
       id: '/settings'
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/teams': {
-      id: '/teams'
-      path: '/teams'
-      fullPath: '/teams'
-      preLoaderRoute: typeof TeamsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/trainer': {
-      id: '/trainer'
-      path: '/trainer'
-      fullPath: '/trainer'
-      preLoaderRoute: typeof TrainerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/iframe/powerbi': {
@@ -257,15 +104,8 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  BuilderRoute: BuilderRoute,
-  ChatRoute: ChatRoute,
-  ExcelRoute: ExcelRoute,
   LibraryRoute: LibraryRoute,
-  PresenterRoute: PresenterRoute,
-  ScientistRoute: ScientistRoute,
   SettingsRoute: SettingsRoute,
-  TeamsRoute: TeamsRoute,
-  TrainerRoute: TrainerRoute,
   IframePowerbiRoute: IframePowerbiRoute,
 }
 export const routeTree = rootRouteImport

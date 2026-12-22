@@ -1,14 +1,17 @@
 /**
- * The data a visual shows, as it summarizes it. On the Trainer, the visual on screen exports its data (with the
- * user's filters); when Power BI refuses (tenant setting, visual type), or elsewhere, the same figures are queried with
- * DAX from the visual's rows: its fields, the report / page / visual filters, the report measures, and on the Trainer
- * the conversation's view (report_state_filter).
+ * The data a visual shows, as it summarizes it. A trainer file open next to the chat: the visual on screen exports its
+ * data (with the user's filters); when Power BI refuses (tenant setting, visual type), or for a library report, the same
+ * figures are queried with DAX from the visual's rows: its fields, the report / page / visual filters, the report
+ * measures, and the trainer file's slicers and filters.
  */
 import { z } from "zod";
 import { row, rows } from "@server/db";
 import { dax, rowsText } from "@server/pbi/dax";
 import { datasetOf, reportOf } from "../db/items";
-import { tool, type ToolContext } from "../tool";
+import { cleanPath } from "@server/projects";
+import { readTrainer, trainerReport } from "@server/trainer/view";
+import { viewerOf } from "../files/viewer";
+import { tool } from "../tool";
 
 type FieldRow = { role: string; field: string; active: number | null };
 type FilterRow = { field: string; operator: string; values: string | null };
@@ -62,26 +65,26 @@ export function visualQuery(reportId: number, visualId: number, extra: FilterRow
   return { query: `${define}EVALUATE TOPN(${top}, SUMMARIZECOLUMNS(${[...groups, ...tables.filter(Boolean), ...new Set(values)].join(", ")}))`, skipped };
 }
 
-/** The conversation's view on the Trainer, as filter rows. */
-const viewFilters = (ctx: ToolContext) => rows<FilterRow>("SELECT field, operator, \"values\" FROM report_state_filter WHERE conversation_id = ?", ctx.conversation.id);
-
 export const getVisualData = tool({
   name: "get_visual_data",
-  description: "The data a visual shows (its summarized rows, as text): on the Trainer, the visual on screen with the user's filters; elsewhere the visual of a report's rows with its filters. Use it to read exact figures of a visual.",
+  description: "The data a visual shows (its summarized rows, as text): of a trainer file open next to the chat, with the user's slicers and filters; or of a library report. Use it to read exact figures of a visual.",
   args: z.object({
-    report_id: z.number().int().optional(),
+    report: z.string().optional().describe("A -trainer.json file of the project."),
+    report_id: z.number().int().optional().describe("Or a report of the library (report.id)."),
     visual: z.string().describe("visual.name, or its title."),
     rows: z.number().int().min(1).max(500).optional().describe("Default 50."),
   }),
   async run(a, ctx) {
     const top = a.rows ?? 50;
-    const r = reportOf(ctx, a.report_id);
+    const path = a.report ? cleanPath(a.report) : undefined;
+    const file = path ? await readTrainer(ctx.project, path) : undefined;
+    if (!file && !a.report_id) throw new Error("Give report (a trainer file) or report_id.");
+    const r = reportOf(ctx, file ? (await trainerReport(file)).id : a.report_id!);
     const v = row<{ id: number; name: string; title: string | null }>("SELECT id, name, title FROM visual WHERE report_id = ? AND (name = ? OR title = ?) ORDER BY id LIMIT 1", r.id, a.visual, a.visual);
-    const onScreen = ctx.conversation.screen === "trainer" && ctx.item?.kind === "report" && ctx.item.id === r.id;
     let why = "";
-    if (onScreen) {
+    if (path && viewerOf(ctx).tabs.some((t) => t.path === path)) {
       try {
-        const out = (await ctx.browser("report.visualData", { visual: v?.name ?? a.visual, rows: top })) as { title?: string; csv: string };
+        const out = (await ctx.browser("report.visualData", { file: path, visual: v?.name ?? a.visual, rows: top })) as { title?: string; csv: string };
         return `Visual "${out.title ?? a.visual}" (as exported from the screen):\n${out.csv.trim() || "(no data)"}`;
       } catch (e) {
         why = e instanceof Error ? e.message : String(e);
@@ -89,7 +92,8 @@ export const getVisualData = tool({
     }
     if (!v) throw new Error(`No visual "${a.visual}" in report ${r.id}${why ? ` (and the screen refused: ${why})` : ""}.`);
     if (!r.dataset_id) throw new Error(`Report ${r.id} has no semantic model in the library: its data cannot be queried.`);
-    const { query, skipped } = visualQuery(r.id, v.id, onScreen ? viewFilters(ctx) : [], top);
+    const view = [...(file?.slicers ?? []), ...(file?.filters ?? [])].filter((f) => f.values.length && !Array.isArray(f.values[0])).map((f): FilterRow => ({ field: f.field, operator: f.operator, values: JSON.stringify(f.values) }));
+    const { query, skipped } = visualQuery(r.id, v.id, view, top);
     const d = datasetOf(ctx, r.dataset_id);
     const data = await dax(d.ref, query);
     return `Visual "${v.title ?? v.name}"${why ? ` (Power BI refused the export: ${why}; queried with DAX from its fields and filters)` : " (queried with DAX from its fields and filters)"}${skipped ? `, ${skipped} filter(s) not expressible in DAX left out` : ""}:\n${rowsText(data, top)}\nQuery: ${query}`;

@@ -19,7 +19,7 @@ import { asUser, row, rows, run, sqlite } from "../db";
 import { forgetConversation, runChat } from "../agent/run";
 import { chatIdOf, chatName, messageText, renewGifLinks, teamsApi, type ReplyRef, type TeamsMessage } from "./api";
 import { mascotGif } from "./gifs";
-import { attachmentData, type AttachmentData, type AttachmentRequest } from "./documents";
+import { attachmentData, capabilityOf, type AttachmentData, type AttachmentRequest } from "./documents";
 import { kindOf } from "./attachments";
 import { labelOfTool, THINKING, TYPING } from "./progress";
 import { styleSources } from "./sources";
@@ -40,7 +40,7 @@ const transient = (e: unknown) => !!(e as { transient?: boolean })?.transient ||
 /** Pictures of the new messages given to the assistant at most. */
 const MAX_PICTURES = 4;
 const CLAIMS_FILE = /pi[eè]ces?[- ]jointes?|ci-joints?|\ben pj\b|\battached\b|\battachment\b|\bvoici (le|la|ton|votre) (fichier|pbix|rapport|classeur|présentation|pptx|excel)|\b(le|ce|votre|ton) (powerpoint|fichier|classeur|pbix|pptx)\b[^.\n]{0,40}\b(contient|est prêt|comprend)|\b(the|this|your) (powerpoint|file|workbook|deck)\b[^.\n]{0,40}\b(contains|is ready)/i;
-const sameAttachment = (a: AttachmentRequest, b: AttachmentRequest) => a.kind === b.kind && a.id === b.id;
+const sameAttachment = (a: AttachmentRequest, b: AttachmentRequest) => a.projectId === b.projectId && a.path === b.path;
 
 const FILE = join(DATA_DIR, "teams.json");
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -289,7 +289,7 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
   }
   slot.at = Date.now();
   state.replies.push(slot.at);
-  // What it works with: the library's reports, models and documents chosen (read with SQL; the documents given whole).
+  // What it works with: the library's reports, models and documents chosen (read with SQL; the documents read by parts).
   const inspirations = [...config.reportIds.map((i) => ({ kind: "report" as const, id: i })), ...config.datasetIds.map((i) => ({ kind: "dataset" as const, id: i }))];
   const before = recent.filter((m) => !fresh.includes(m)).slice(-15);
   // An earlier answer that never reached the chat: said to the assistant (its conversation still holds that turn,
@@ -298,7 +298,7 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
   const pending = cs.undelivered;
   const retrying = !!pending && pending.messages.some((m) => ids.includes(m));
   const undeliveredNote = pending
-    ? `<note>\nYour previous answer${retrying ? " to this message" : ""} was NOT delivered to the chat (${pending.reason}): nobody saw it, no file was sent.${pending.attachments.length ? ` The documents it was attaching still exist (${pending.attachments.map((a) => `${a.kind} ${a.id}`).join(", ")})${retrying ? " and are attached to this answer automatically" : ": call attach_document again to send one"}.` : ""} Never say it was already done or already attached: answer as if for the first time.\n</note>`
+    ? `<note>\nYour previous answer${retrying ? " to this message" : ""} was NOT delivered to the chat (${pending.reason}): nobody saw it, no file was sent.${pending.attachments.length ? ` The documents it was attaching still exist (${pending.attachments.map((a) => a.path).join(", ")})${retrying ? " and are attached to this answer automatically" : ": call attach_document again to send one"}.` : ""} Never say it was already done or already attached: answer as if for the first time.\n</note>`
     : "";
   const message = [
     undeliveredNote,
@@ -378,7 +378,7 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
   }
   let given = false;
   const picturesOnce = () => (given || !pictures.length ? undefined : ((given = true), pictures));
-  const ask = (text: string) => runChat({ conversationId: `teams:${id}:${chatId}`, screen: "teams", message: text, files: picturesOnce(), scope: { item: { kind: "messenger", id: Number(id) }, teams: { messengerId: Number(id), chat: chatLabel, chatId }, inspirations, resources: config.resourceIds } }, emit, new AbortController().signal);
+  const ask = (text: string) => runChat({ conversationId: `teams:${id}:${chatId}`, screen: "teams", message: text, files: picturesOnce(), scope: { teams: { messengerId: Number(id), chat: chatLabel, chatId }, inspirations, resources: config.resourceIds } }, emit, new AbortController().signal);
   let delivered = false;
   try {
     await ask(message);
@@ -388,7 +388,7 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
       (entry.notes ??= []).push("The answer announced a file without attaching one: asked to attach it");
       entry.rawReply = reply.slice(0, 2000);
       reply = "";
-      await ask("<note>\nYour answer says a file comes with it, but you did not call attach_document in this answer: no file would be sent (a file is only sent with the answer that calls attach_document, even if you attached it before). Call attach_document now with the document the request is about (for a PBIX sent in the chat, the Builder report created from that very file), then write your answer again. If there is no document to send, write your answer again without announcing one.\n</note>");
+      await ask("<note>\nYour answer says a file comes with it, but you did not call attach_document in this answer: no file would be sent (a file is only sent with the answer that calls attach_document, even if you attached it before). Call attach_document now with the document the request is about (for a PBIX sent in the chat, the .Report folder made from that very file), then write your answer again. If there is no document to send, write your answer again without announcing one.\n</note>");
       if (entry.error) throw new Error(entry.error);
       if (!attachments.length && CLAIMS_FILE.test(reply)) throw new Error("The answer still announces a file that was not attached: not sent, to avoid a false claim.");
     }
@@ -408,10 +408,9 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
     const drawn = gifBytes ? await gifBytes : undefined;
     const bytes = drawn instanceof Uint8Array ? drawn : undefined;
     if (drawn instanceof Error) (entry.notes ??= []).push(`GIF "${gif}" could not be made (${drawn.message}): sent without it`);
-    const capability = { report: "powerbi", presentation: "powerpoint", analysis: "excel", workbook: "excel" } as const;
-    if (attachments.some((a) => !config.capabilities[capability[a.kind]])) throw new Error("An attachment capability was disabled before sending.");
+    if (attachments.some((a) => { const c = capabilityOf(a.path); return c && !config.capabilities[c]; })) throw new Error("An attachment capability was disabled before sending.");
     if (gif && !config.capabilities.gif) throw new Error("The GIF capability was disabled before sending.");
-    if (retrying && pending!.attachments.some((a) => !asked.some((x) => sameAttachment(x, a)))) (entry.notes ??= []).push(`Attached again from the undelivered answer: ${pending!.attachments.map((a) => `${a.kind} ${a.id}`).join(", ")}`);
+    if (retrying && pending!.attachments.some((a) => !asked.some((x) => sameAttachment(x, a)))) (entry.notes ??= []).push(`Attached again from the undelivered answer: ${pending!.attachments.map((a) => a.path).join(", ")}`);
     const files = await Promise.all(attachments.map(attachmentData));
     if (!watched()) return void (entry.skipped = "messenger settings changed while preparing attachments");
     // No more progress edits: the live message gets its final content.

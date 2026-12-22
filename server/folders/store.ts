@@ -1,12 +1,10 @@
 /**
  * A Builder report is a PBIR folder (the `.Report` folder of a Power BI project): JSON files the AI lists, reads and
- * changes. The folder is on the user's computer (the Builder screen holds the access the user gave: the server asks
- * the browser for each file operation) or on the server (made by a Teams assistant, `.local/folders/<id>`). Both are a
- * `FolderStore`; a snapshot of the folder is kept per report and only the files changed since are read again.
+ * changes. The folder is in a project (server/projects); a snapshot of it is kept per report and only the files changed
+ * since are read again.
  */
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { DATA_DIR } from "../settings";
 import { encode, type Part } from "../pbi/definitions";
 import { ignored, isText, type FileContent, type FileEntry } from "@shared/folders";
 
@@ -19,9 +17,6 @@ export interface FolderStore {
   remove(paths: string[]): Promise<void>;
 }
 
-/** Where the Teams assistants' reports are made. */
-export const SERVER_FOLDERS = join(DATA_DIR, "folders");
-
 /** A path inside the folder: relative, "/" separated, never going up. */
 export function safePath(path: string) {
   const p = path.replace(/\\/g, "/").replace(/^\.?\/+/, "").replace(/\/+/g, "/");
@@ -29,8 +24,8 @@ export function safePath(path: string) {
   return p;
 }
 
-/** A folder of the server (a Teams assistant's report). */
-export function serverStore(root: string): FolderStore {
+/** A report's folder on the disk. */
+export function folderStore(root: string): FolderStore {
   const full = (p: string) => join(root, ...safePath(p).split("/"));
   return {
     async list() {
@@ -65,16 +60,6 @@ export function serverStore(root: string): FolderStore {
     async remove(paths) {
       for (const p of paths) await rm(full(p), { force: true });
     },
-  };
-}
-
-/** The user's folder, through the Builder screen (the browser holds the access: src/features/folder). */
-export function browserStore(browser: (action: string, args?: Record<string, unknown>) => Promise<unknown>, report: number): FolderStore {
-  return {
-    list: async () => ((await browser("folder.list", { report })) as FileEntry[]).filter((f) => !ignored(f.path)),
-    read: async (paths) => (await browser("folder.read", { report, paths })) as FileContent[],
-    write: async (files) => void (await browser("folder.write", { report, files })),
-    remove: async (paths) => void (await browser("folder.remove", { report, paths })),
   };
 }
 

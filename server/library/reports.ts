@@ -15,7 +15,7 @@ import { embeddedStructure } from "../capture/browser";
 import { currentUserId, row, rows, run, sqlite } from "../db";
 import { addDataset, datasetByPbi } from "./datasets";
 
-export type ReportRow = { id: number; name: string; description: string | null; url: string | null; kind: "library" | "pbix"; detail: "definition" | "embed"; format: string | null; pbi_id: string | null; workspace_id: string | null; app_id: string | null; dataset_id: number | null; pbi_dataset_id: string | null; pbi_dataset_workspace_id: string | null; file_id: string | null; live: number | null; theme: string | null; owner_id: number | null; public: number; refreshed_at: string | null; folder?: string | null; folder_place?: "browser" | "server" | null };
+export type ReportRow = { id: number; name: string; description: string | null; url: string | null; kind: "library" | "pbix"; detail: "definition" | "embed"; format: string | null; pbi_id: string | null; workspace_id: string | null; app_id: string | null; dataset_id: number | null; pbi_dataset_id: string | null; pbi_dataset_workspace_id: string | null; file_id: string | null; live: number | null; theme: string | null; owner_id: number | null; public: number; refreshed_at: string | null; folder?: string | null };
 
 export const reportRow = (id: number) => row<ReportRow>("SELECT * FROM report WHERE id = ?", id);
 export const reportRef = (r: Pick<ReportRow, "pbi_id" | "workspace_id" | "app_id">): Ref => ({ id: r.pbi_id ?? "", groupId: r.workspace_id ?? undefined, appId: r.app_id ?? undefined });
@@ -52,7 +52,7 @@ export async function addReport(link: string, o: { description?: string; public?
 export async function readReport(id: number) {
   const r = reportRow(id);
   if (!r) throw new Error(`No report ${id}`);
-  if (r.kind === "pbix") throw new Error("A Builder report is its folder's files: open it in the Builder.");
+  if (r.kind === "pbix") throw new Error("A report folder is read from its files.");
   const ref = reportRef(r);
   // Its model: the library's, else added (a model the user cannot read leaves the report without one).
   if (r.pbi_dataset_id && !r.dataset_id) {

@@ -4,6 +4,8 @@
  * PowerPoint with native, editable shapes and texts (pptxgenjs). Pictures come from a public link, the template's
  * files (asset:…) or the app's files (file:…); a Power BI view is a picture of the report taken now.
  */
+import { readFile } from "node:fs/promises";
+import { projectRow, resolvePath } from "../projects";
 import PptxGenJS from "pptxgenjs";
 import { filtersOf, parseLink, pbiFilters } from "@shared/links";
 import { deckHtml, pageLink, parseSlides, resolveSlide, slideHtml, SLIDE, templateOf, zoneKeys, type Box, type Template, type TextStyle, type Zones } from "@shared/slides";
@@ -20,7 +22,17 @@ const pictures = new Map<string, Promise<Bytes | undefined>>();
 const mimeOf = (b: Uint8Array, name = "") => (b[0] === 0x89 ? "image/png" : b[0] === 0xff ? "image/jpeg" : b[0] === 0x47 ? "image/gif" : /\.svg$/i.test(name) || new TextDecoder().decode(b.slice(0, 200)).includes("<svg") ? "image/svg+xml" : /\.webp$/i.test(name) ? "image/webp" : "image/png");
 
 /** A picture's bytes from its source (kept for the session). */
+/** A picture of a project (`project:<id>/<path>`: written by server/presenter/deck.ts from the deck's relative links). */
+async function projectPicture(src: string): Promise<Bytes | undefined> {
+  const m = src.match(/^project:(\d+)\/(.+)$/);
+  if (!m) return undefined;
+  const data = await readFile(resolvePath(projectRow(Number(m[1])), decodeURIComponent(m[2]))).catch(() => undefined);
+  return data && { data: new Uint8Array(data), mime: mimeOf(new Uint8Array(data), m[2]) };
+}
+
 export function pictureOf(src: string): Promise<Bytes | undefined> {
+  // A project's picture may change on the disk: read each time.
+  if (src.startsWith("project:")) return projectPicture(src);
   if (!pictures.has(src)) {
     const p = (async () => {
       if (src.startsWith("asset:")) {

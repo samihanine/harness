@@ -1,19 +1,24 @@
 /**
- * The Trainer's view changed in SQL (report_state, report_state_filter), applied on the user's screen through the
- * browser actions (src/tools/browser/report-actions.ts), then read back into the rows (what the report really shows:
- * a refused slicer selection lands as a page filter). Slicer values are checked against the model; a hierarchy slicer
- * takes a tree — paths, or a date range turned into its years, months and days read from the model.
+ * A `-trainer.json` file: a library report with the page, slicers and filters shown. The user's changes on screen are
+ * saved in it by the app; the assistant changes the view through the browser actions (src/tools/browser/report-actions.ts),
+ * then what the report really shows is written back (a refused slicer selection lands as a page filter). Values are
+ * checked against the model; a hierarchy slicer takes a tree — paths, or a date range turned into its years, months
+ * and days read from the model.
  */
 import type { Ref } from "@shared/types";
 import { checkValues, dax } from "../pbi/dax";
 import type { ModelInfo } from "../pbi/model";
-import { onChange, type Change, type HookContext } from "../db/sql";
-import { row, run, sqlite } from "../db";
+import { readFile, writeFile } from "node:fs/promises";
+import { hierarchyTree, viewToFile, type ReportView, type TrainerFile } from "@shared/trainer";
+import { parseLink, reportUrl, type ViewFilter } from "@shared/links";
+import { baseName } from "@shared/files";
 import { datasetRef, datasetRow } from "../library/datasets";
+import { addReport, reportRef, type ReportRow } from "../library/reports";
+import { currentUserId, row } from "../db";
 import { reportModel } from "../elements/report";
+import { resolvePath, type ProjectRow } from "../projects";
 
 type Target = { table: string; column?: string; measure?: string; hierarchy?: string; hierarchyLevel?: string };
-type Node = { value: unknown; operator: "Selected" | "Inherited"; children?: Node[] };
 
 const col = (t: string, c: string) => `'${t.replace(/'/g, "''")}'[${c.replace(/]/g, "]]")}]`;
 const DATE_PARTS: Record<string, (d: string) => string> = {
@@ -52,21 +57,6 @@ const isoDate = (v: string | number) => {
   return `DATE(${d.getUTCFullYear()}, ${d.getUTCMonth() + 1}, ${d.getUTCDate()})`;
 };
 
-/** The tree of a hierarchy slicer: each path's last level Selected, its parents Inherited. */
-export function tree(paths: unknown[][]): Node[] {
-  const root: Node[] = [];
-  for (const path of paths) {
-    let level = root;
-    path.forEach((value, i) => {
-      const last = i === path.length - 1;
-      let node = level.find((n) => n.value === value);
-      if (!node) level.push((node = { value, operator: last ? "Selected" : "Inherited", ...(last ? {} : { children: [] }) }));
-      if (!last) level = (node.children ??= []);
-    });
-  }
-  return root;
-}
-
 /** The paths of the dates between from and to, one per date, as the slicer's levels show them. */
 export async function datePaths(model: Ref, targets: Target[], info: ModelInfo | undefined, range: { from?: string | number; to?: string | number; column?: string }) {
   const table = targets[0].table;
@@ -81,43 +71,59 @@ export async function datePaths(model: Ref, targets: Target[], info: ModelInfo |
   return { paths: rows.map((r) => levels.map((_, i) => r[`L${i}`])), date };
 }
 
-type Browser = NonNullable<HookContext["browser"]>;
-type ViewRows = { page_name: string; slicers: { visual_name: string; title?: string; table: string; column: string; operator: string; values: unknown[] }[]; page: { table: string; column: string; operator: string; values: unknown[] }[]; report: { table: string; column: string; operator: string; values: unknown[] }[] };
+type Browser = (action: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-/** Reads the view on screen into the conversation's rows (no change noted: it is what the user did). */
-export async function syncView(conversationId: string, reportId: number, browser: Browser) {
-  const v = (await browser("report.view")) as ViewRows;
-  sqlite.transaction(() => {
-    run("INSERT INTO report_state (conversation_id, report_id, page_name, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(conversation_id) DO UPDATE SET report_id = excluded.report_id, page_name = excluded.page_name, updated_at = CURRENT_TIMESTAMP", conversationId, reportId, v.page_name);
-    run("DELETE FROM report_state_filter WHERE conversation_id = ?", conversationId);
-    const insert = sqlite.query("INSERT INTO report_state_filter (conversation_id, scope, visual_name, field, operator, \"values\") VALUES (?, ?, ?, ?, ?, ?)");
-    const field = (f: { table: string; column: string }) => `'${f.table.replace(/'/g, "''")}'[${f.column}]`;
-    for (const s of v.slicers) insert.run(conversationId, "slicer", s.visual_name, field(s), s.operator, JSON.stringify(s.values));
-    for (const f of v.page) insert.run(conversationId, "page", null, field(f), f.operator, JSON.stringify(f.values));
-    for (const f of v.report) insert.run(conversationId, "report", null, field(f), f.operator, JSON.stringify(f.values));
-  })();
-  return v;
-}
-
-const split = (field: string) => {
+export const splitField = (field: string) => {
   const m = field.trim().replace(/^(\w+)\[/, "'$1'[").match(/^'((?:[^']|'')+)'\[([^\]]+)\]$/);
   if (!m) throw new Error(`"${field}" is not a column ('Table'[Column])`);
   return { table: m[1].replace(/''/g, "'"), column: m[2] };
 };
-const parseValues = (v: unknown) => {
-  if (v === null || v === undefined || v === "") return [];
+
+/* ------------------------------------------ The file ------------------------------------------ */
+
+const bad = (m: string) => Object.assign(new Error(m), { status: 400 });
+
+export async function readTrainer(project: Pick<ProjectRow, "path">, path: string): Promise<TrainerFile> {
+  const text = await readFile(resolvePath(project, path), "utf8").catch(() => { throw Object.assign(new Error(`No file ${path}.`), { status: 404 }); });
+  let f: TrainerFile;
   try {
-    const x = JSON.parse(String(v));
-    return Array.isArray(x) ? x : [x];
-  } catch {
-    throw new Error(`values must be a JSON list, e.g. ["2025"]: got ${v}`);
+    f = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (e) {
+    throw bad(`${path} is not valid JSON: ${e instanceof Error ? e.message : e}`);
   }
-};
+  if (!f || typeof f.url !== "string" || !parseLink(f.url)?.report) throw bad(`${path}: "url" must be the Power BI link of a report.`);
+  return f;
+}
+
+export const writeTrainer = (project: Pick<ProjectRow, "path">, path: string, f: TrainerFile) => writeFile(resolvePath(project, path), `${JSON.stringify(f, null, 2)}\n`);
+
+/** The library's row of the file's report (added to the library, for its user only, at the first use). */
+export async function trainerReport(f: TrainerFile): Promise<ReportRow> {
+  const id = parseLink(f.url)?.report;
+  if (!id) throw bad("The trainer file's url is not a report's link.");
+  const find = () => row<ReportRow>("SELECT * FROM report WHERE pbi_id = ? AND kind = 'library' AND (public = 1 OR owner_id = ?) ORDER BY id LIMIT 1", id, currentUserId());
+  const known = find();
+  if (known) return known;
+  await addReport(f.url, { public: false });
+  const r = find();
+  if (!r) throw new Error("This report could not be added to the library.");
+  return r;
+}
+
+/** A new file for a report of the library. */
+export const trainerOf = (r: ReportRow, page?: string): TrainerFile => ({ url: reportUrl({ id: r.pbi_id!, groupId: r.workspace_id ?? undefined, appId: r.app_id ?? undefined }), name: r.name, ...(page ? { page } : {}) });
+
+/** The slicers and filters of a file as filters of the report (a picture, a DAX query). Paths of a hierarchy are left out. */
+export const trainerFilters = (f: TrainerFile): ViewFilter[] =>
+  [...(f.slicers ?? []), ...(f.filters ?? [])].filter((x) => x.values.length && !Array.isArray(x.values[0])).map((x) => ({ ...splitField(x.field), operator: x.operator, values: x.values }));
+
+/* ------------------------------------------ The screen ------------------------------------------ */
 
 /** A slicer's new selection on screen: values (checked), paths or a date range for a hierarchy, or everything. */
 async function applySlicer(browser: Browser, model: Ref | undefined, info: ModelInfo | undefined, name: string, operator: string, values: unknown[]) {
   const state = (await browser("report.state")) as { slicers: { name: string; title?: string; fields: { table: string; column: string }[]; targets?: Target[] }[] };
-  const s = state.slicers.find((x) => x.name === name);
+  const wanted = name.toLowerCase();
+  const s = state.slicers.find((x) => x.name === name) ?? state.slicers.find((x) => (x.title ?? "").toLowerCase() === wanted) ?? state.slicers.find((x) => x.fields.some((f) => `'${f.table}'[${f.column}]`.toLowerCase() === wanted || f.column.toLowerCase() === wanted));
   if (!s) throw new Error(`No slicer ${name} on the current page (slicers: ${state.slicers.map((x) => `${x.name} "${x.title ?? ""}"`).join(", ") || "none"}).`);
   const targets = (s.targets ?? s.fields.map((f) => ({ table: f.table, column: f.column }))) as Target[];
   const hierarchical = targets.length > 1 || !!targets[0]?.hierarchyLevel;
@@ -133,7 +139,7 @@ async function applySlicer(browser: Browser, model: Ref | undefined, info: Model
       paths = r.paths;
       fallback = { table: targets[0].table, column: r.date, range };
     }
-    args = { ...args, hierarchy: tree(paths), fallback };
+    args = { ...args, hierarchy: hierarchyTree(paths), fallback };
   } else if (!clear) {
     const f = s.fields[0];
     const checked = !range && f && model && operator === "in" ? await checkValues(model, f.table, f.column, values) : values;
@@ -142,43 +148,43 @@ async function applySlicer(browser: Browser, model: Ref | undefined, info: Model
   return (await browser("report.setSlicer", args)) as { note?: string };
 }
 
-onChange("conversation", {
-  apply: async (changes, ctx) => {
-    const view = changes.filter((c) => c.table === "report_state" || c.table === "report_state_filter");
-    if (!view.length) return;
-    if (!ctx.browser || !ctx.conversationId) throw new Error("The report's view is changed on the Trainer's screen only.");
-    const state = row<{ report_id: number; page_name: string | null }>("SELECT report_id, page_name FROM report_state WHERE conversation_id = ?", ctx.conversationId);
-    if (!state) throw new Error("No report on screen.");
-    const report = row<{ dataset_id: number | null }>("SELECT dataset_id FROM report WHERE id = ?", state.report_id);
-    const d = report?.dataset_id ? datasetRow(report.dataset_id) : undefined;
-    const model = d ? datasetRef(d) : undefined;
-    const info = reportModel(report?.dataset_id ?? null);
-    const notes: string[] = [];
-    const pageChange = view.find((c) => c.table === "report_state" && c.before?.page_name !== c.after?.page_name && c.after?.page_name);
-    if (pageChange) {
-      ctx.status?.("Changing the page on screen…");
-      await ctx.browser("report.setPage", { page: pageChange.after!.page_name });
-    }
-    for (const c of view.filter((x) => x.table === "report_state_filter")) {
-      const r = c.after ?? c.before!;
-      if (r.conversation_id !== ctx.conversationId) throw new Error("Only this conversation's view can be changed.");
-      const values = c.op === "delete" ? [] : parseValues(r.values);
-      if (r.scope === "slicer") {
-        if (pageChange) throw new Error("Change the page first, then (next call) its slicers: the rows of the new page's slicers are read when it shows.");
-        ctx.status?.("Selecting in the slicer…");
-        const done = await applySlicer(ctx.browser, model, info, r.visual_name, r.operator, values);
-        if (done?.note) notes.push(done.note);
-      } else {
-        const f = split(r.field);
-        const checked = values.length && model && r.operator === "in" && !Array.isArray(values[0]) ? await checkValues(model, f.table, f.column, values) : values;
-        await ctx.browser("report.setFilter", { ...f, operator: r.operator, values: checked, clear: c.op === "delete" || !values.length, level: r.scope === "report" ? "report" : "page" });
-      }
-    }
-    // What the screen shows now, back in the rows.
-    const v = await syncView(ctx.conversationId, state.report_id, ctx.browser);
-    ctx.effect?.("view");
-    return `${notes.join(" ")} The screen shows page ${v.page_name}; its slicers and filters are in report_state_filter.`.trim();
-  },
-});
+export type ViewChange = {
+  page?: string;
+  slicers?: { slicer: string; operator?: string; values: unknown[] }[];
+  filters?: { field: string; operator?: string; values: unknown[]; scope?: "page" | "report" }[];
+  /** Everything cleared first (the report as published). */
+  reset?: boolean;
+};
 
-export type { Change };
+/** Changes the view on screen, then writes what the report shows in the file. */
+export async function changeView(project: ProjectRow, path: string, change: ViewChange, browser: Browser, status?: (l: string) => void) {
+  const file = await readTrainer(project, path);
+  const report = await trainerReport(file);
+  const d = report.dataset_id ? datasetRow(report.dataset_id) : undefined;
+  const model = d ? datasetRef(d) : undefined;
+  const info = reportModel(report.dataset_id);
+  const notes: string[] = [];
+  if (change.reset) await browser("report.reset");
+  if (change.page) {
+    status?.("Changing the page on screen…");
+    await browser("report.setPage", { page: change.page });
+  }
+  for (const s of change.slicers ?? []) {
+    status?.("Selecting in the slicer…");
+    const done = await applySlicer(browser, model, info, s.slicer, s.operator ?? "in", s.values);
+    if (done?.note) notes.push(done.note);
+  }
+  for (const f of change.filters ?? []) {
+    const c = splitField(f.field);
+    const op = f.operator ?? "in";
+    const checked = f.values.length && model && op === "in" && !Array.isArray(f.values[0]) ? await checkValues(model, c.table, c.column, f.values) : f.values;
+    await browser("report.setFilter", { ...c, operator: op, values: checked, clear: !f.values.length, level: f.scope ?? "page" });
+  }
+  const view = (await browser("report.view")) as ReportView;
+  const next = viewToFile(file, view);
+  await writeTrainer(project, path, next);
+  return { file: next, view, notes };
+}
+
+export const refOfTrainer = async (f: TrainerFile) => reportRef(await trainerReport(f));
+export const nameOfTrainer = (f: TrainerFile, path: string) => f.name || baseName(path);

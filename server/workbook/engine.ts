@@ -1,115 +1,79 @@
 /**
- * The Excel screen's engine: a workbook the user uploaded, read and changed with ExcelJS — values and formulas, the
- * structure (sheets, rows, columns, merges, freeze panes, filters, validations) and the formats (fonts, fills,
- * borders, number formats, widths, conditional formats) — as a list of operations applied in one go. The file is kept
- * in .local/workbooks/<id>/ (current.xlsx and the earlier versions for undo); the loaded workbook stays in memory
- * between the assistant's calls (parsed once). Formulas are written as formulas: Excel computes them when the file is
- * opened (the results already in the file are shown meanwhile).
+ * The Excel files of a project (.xlsx, .xlsm), read and changed with ExcelJS — values and formulas, the structure
+ * (sheets, rows, columns, merges, freeze panes, filters, validations) and the formats (fonts, fills, borders, number
+ * formats, widths, conditional formats) — as a list of operations applied in one go. What ExcelJS does not write
+ * (charts, pivot tables, slicers, names, macros…) is put back from the file as it was (server/workbook/keep.ts). The
+ * loaded workbook stays in memory between the assistant's calls while its file does not change. Formulas are written as
+ * formulas: Excel computes them when the file is opened (the results already in the file are shown meanwhile).
  */
 import ExcelJS from "exceljs";
-import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { DATA_DIR } from "../settings";
-import { row, run } from "../db";
-
-const DIR = join(DATA_DIR, "workbooks");
-const KEEP_VERSIONS = 30;
-const dirOf = (id: number) => join(DIR, String(Math.trunc(id)));
-export const workbookFile = (id: number) => join(dirOf(id), "current.xlsx");
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { keepParts, readable } from "./keep";
+import { colName, colNumber, follow, type Step } from "./refs";
 
 /* ------------------------------------------ Files ------------------------------------------ */
 
-const cache = new Map<number, { version: number; book: ExcelJS.Workbook }>();
+const cache = new Map<string, { stamp: string; book: ExcelJS.Workbook }>();
+const KEPT = 6;
 
 async function parse(data: Uint8Array | ArrayBuffer) {
   const book = new ExcelJS.Workbook();
-  await book.xlsx.load((data instanceof Uint8Array ? data : new Uint8Array(data)) as never);
+  await book.xlsx.load((await readable(data instanceof Uint8Array ? data : new Uint8Array(data))) as never);
+  return book;
+}
+const stampOf = async (file: string) => {
+  const s = await stat(file);
+  return `${s.mtimeMs}:${s.size}`;
+};
+function keep(file: string, stamp: string, book: ExcelJS.Workbook) {
+  cache.delete(file);
+  cache.set(file, { stamp, book });
+  if (cache.size > KEPT) cache.delete(cache.keys().next().value!);
+}
+
+/** The workbook as its file is now (from memory when it did not change since). */
+export async function loadBook(file: string) {
+  const stamp = await stampOf(file);
+  const kept = cache.get(file);
+  if (kept?.stamp === stamp) return kept.book;
+  const book = await parse(await readFile(file));
+  keep(file, stamp, book);
   return book;
 }
 
-/** The workbook as it is now (from memory when it did not change since). */
-export async function loadBook(id: number) {
-  const r = row<{ version: number }>("SELECT version FROM workbook WHERE id = ?", id);
-  if (!r) throw new Error(`No workbook ${id}`);
-  const kept = cache.get(id);
-  if (kept && kept.version === r.version) return kept.book;
-  const book = await parse(await readFile(workbookFile(id)));
-  cache.set(id, { version: r.version, book });
-  return book;
-}
-
-const sheetNames = (book: ExcelJS.Workbook) => book.worksheets.map((w) => w.name);
-
-/** Writes the workbook as its new version (the one before kept for undo). */
-export async function saveBook(id: number, book: ExcelJS.Workbook) {
-  // Excel computes every formula again when it opens the file (formulas written here have no result yet).
+/** A workbook's bytes, computed again by Excel when it opens the file (formulas written here have no result yet). */
+async function bytesOf(book: ExcelJS.Workbook) {
   book.calcProperties = { ...(book.calcProperties ?? {}), fullCalcOnLoad: true };
-  const data = new Uint8Array((await book.xlsx.writeBuffer()) as ArrayBuffer);
-  const r = row<{ version: number }>("SELECT version FROM workbook WHERE id = ?", id)!;
-  const dir = dirOf(id);
-  await mkdir(dir, { recursive: true });
-  if (existsSync(workbookFile(id))) await rename(workbookFile(id), join(dir, `v${r.version}.xlsx`));
-  await writeFile(workbookFile(id), data);
-  const version = r.version + 1;
-  run("UPDATE workbook SET version = ?, size = ?, sheets = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", version, data.byteLength, JSON.stringify(sheetNames(book)), id);
-  cache.set(id, { version, book });
-  // The oldest versions go.
-  const old = (await readdir(dir)).filter((n) => /^v\d+\.xlsx$/.test(n)).sort((a, b) => Number(b.slice(1, -5)) - Number(a.slice(1, -5)));
-  for (const n of old.slice(KEEP_VERSIONS)) await rm(join(dir, n)).catch(() => undefined);
-  return version;
+  for (const ws of book.worksheets) syncTables(ws);
+  return new Uint8Array((await book.xlsx.writeBuffer()) as ArrayBuffer);
 }
 
-/** A new workbook row from a file's bytes (an upload), or empty. */
-export async function createWorkbook(name: string, ownerId: number, data?: Uint8Array) {
-  const book = data ? await parse(data) : new ExcelJS.Workbook();
-  if (!book.worksheets.length) book.addWorksheet("Sheet1");
-  const id = row<{ id: number }>("INSERT INTO workbook (name, owner_id, sheets) VALUES (?, ?, ?) RETURNING id", name.replace(/\.(xlsx|xlsm)$/i, "").slice(0, 200) || "Workbook", ownerId, JSON.stringify(sheetNames(book)))!.id;
-  await rm(dirOf(id), { recursive: true, force: true });
-  if (data) {
-    // The file as sent is the first version (nothing lost by a first write).
-    await mkdir(dirOf(id), { recursive: true });
-    await writeFile(workbookFile(id), data);
-    run("UPDATE workbook SET size = ? WHERE id = ?", data.byteLength, id);
-    cache.set(id, { version: 0, book });
-  } else await saveBook(id, book);
-  return id;
+/** A new workbook file (one empty sheet). */
+export async function newBook(file: string, sheet = "Sheet1") {
+  const book = new ExcelJS.Workbook();
+  book.addWorksheet(sheet);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, await bytesOf(book));
 }
 
-/** Back to the version before the last change(s). */
-export async function undoBook(id: number, steps = 1) {
-  const r = row<{ version: number }>("SELECT version FROM workbook WHERE id = ?", id);
-  if (!r) throw new Error(`No workbook ${id}`);
-  const target = r.version - steps;
-  const file = join(dirOf(id), `v${target}.xlsx`);
-  if (target < 0 || !existsSync(file)) throw new Error("Nothing to undo (no earlier version kept).");
-  await rename(file, workbookFile(id));
-  for (let v = target + 1; v < r.version; v++) await rm(join(dirOf(id), `v${v}.xlsx`)).catch(() => undefined);
-  const data = await readFile(workbookFile(id));
-  const book = await parse(data);
-  run("UPDATE workbook SET version = ?, size = ?, sheets = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", target, data.byteLength, JSON.stringify(sheetNames(book)), id);
-  cache.set(id, { version: target, book });
-  return target;
+/** Applies operations on a file and writes it: all or none. Returns what was done and what could not be kept. */
+export async function changeBook(file: string, ops: Op[]) {
+  const original = new Uint8Array(await readFile(file));
+  const book = await loadBook(file);
+  // In memory only once written: a change failed half-way is read again from the file.
+  cache.delete(file);
+  const steps: Step[] = [];
+  const done = applyOps(book, ops, steps);
+  const names = new Set(ops.flatMap((o) => (o.op === "name" ? [o.name] : [])));
+  const { data, lost } = await keepParts(original, await bytesOf(book), book, steps, names);
+  await writeFile(file, data);
+  keep(file, await stampOf(file), book);
+  return { book, done, lost };
 }
-
-/** The workbook in memory is no longer trusted (a change failed half-way): read from its file next time. */
-export const forgetBook = (id: number) => void cache.delete(id);
-
-export async function removeWorkbookFiles(id: number) {
-  cache.delete(id);
-  await rm(dirOf(id), { recursive: true, force: true });
-}
-
-export const workbookSize = async (id: number) => (await stat(workbookFile(id)).catch(() => undefined))?.size;
 
 /* ------------------------------------------ Addresses ------------------------------------------ */
 
-export const colName = (n: number) => {
-  let s = "";
-  for (let x = n; x > 0; x = Math.floor((x - 1) / 26)) s = String.fromCharCode(65 + ((x - 1) % 26)) + s;
-  return s;
-};
-export const colNumber = (s: string) => s.toUpperCase().split("").reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
 
 export type Box = { top: number; left: number; bottom: number; right: number };
 
@@ -134,7 +98,7 @@ export const refOf = (b: Box) => (b.top === b.bottom && b.left === b.right ? `${
 function sheetOf(book: ExcelJS.Workbook, name?: string) {
   if (!name) return book.worksheets[0];
   const ws = book.getWorksheet(name) ?? book.worksheets.find((w) => w.name.toLowerCase() === name.toLowerCase());
-  if (!ws) throw new Error(`No sheet "${name}". Sheets: ${sheetNames(book).map((n) => `"${n}"`).join(", ")}.`);
+  if (!ws) throw new Error(`No sheet "${name}". Sheets: ${book.worksheets.map((w) => `"${w.name}"`).join(", ")}.`);
   return ws;
 }
 
@@ -344,27 +308,108 @@ function valueOf(v: unknown): ExcelJS.CellValue {
   return String(v);
 }
 
-/** References of formulas moved when rows or columns are inserted or removed in `sheet` (Excel does the same). */
-function shiftFormulas(book: ExcelJS.Workbook, sheet: string, kind: "row" | "col", at: number, by: number) {
-  const quoted = (n: string) => `(?:'${n.replace(/'/g, "''").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}'|${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`;
-  const shift = (f: string, same: boolean) =>
-    f.replace(new RegExp(`((?:${quoted(sheet)}!)|(?<![A-Za-z_!'.]))(\\$?)([A-Z]{1,3})(\\$?)(\\d+)(?![\\d(A-Za-z_])`, "g"), (all, prefix: string, d1: string, col: string, d2: string, rowText: string) => {
-      if (!prefix && !same) return all;
-      let r = Number(rowText), c = colNumber(col);
-      if (kind === "row" && r >= at) r = Math.max(at, r + by);
-      if (kind === "col" && c >= at) c = Math.max(at, c + by);
-      return `${prefix}${d1}${colName(c)}${d2}${r}`;
-    });
+/** A formula cell shared with the ones above it (Excel's compact writing) gets its own formula: rows can then move. */
+function ownFormulas(book: ExcelJS.Workbook) {
+  for (const ws of book.worksheets)
+    ws.eachRow({ includeEmpty: false }, (r) =>
+      r.eachCell({ includeEmpty: false }, (cell) => {
+        const v = cell.value as { sharedFormula?: string; result?: unknown; shareType?: string } | null;
+        if (v && typeof v === "object" && (v.sharedFormula || v.shareType === "shared")) cell.value = { formula: cell.formula, result: v.result } as ExcelJS.CellFormulaValue;
+      }),
+    );
+}
+
+const boxText = (b: { top: number; left: number; bottom: number; right: number }) => `${colName(b.left)}${b.top}:${colName(b.right)}${b.bottom}`;
+
+/** Rows or columns inserted (by > 0) or removed (by < 0) in a sheet: its cells, and everything that names them (formulas, merges, filters, formats, validations, tables). */
+function restructure(book: ExcelJS.Workbook, ws: ExcelJS.Worksheet, kind: "row" | "col", at: number, by: number) {
+  const step: Step = { kind, sheet: ws.name, at, by };
+  const inner = ws as unknown as { dataValidations: { model: Record<string, unknown> }; conditionalFormattings: { ref: string }[]; tables: Record<string, unknown> };
+  for (const t of tablesOf(ws)) {
+    const b = t.box;
+    const headerRow = kind === "row" && by < 0 && at <= b.top && at - by - 1 >= b.top && at - by - 1 < b.bottom;
+    if (headerRow) throw new Error(`Row ${b.top} is the header of the table "${t.model.name}": remove the table's other rows, or the whole table.`);
+  }
+  ownFormulas(book);
+  const merges = [...((ws.model as unknown as { merges?: string[] }).merges ?? [])];
+  for (const m of merges) ws.unMergeCells(m);
+  const tables = tablesOf(ws).map((t) => ({ ...t, was: boxText(t.box) }));
+  if (kind === "row") by > 0 ? ws.spliceRows(at, 0, ...Array.from({ length: by }, () => [] as unknown[])) : ws.spliceRows(at, -by);
+  else by > 0 ? ws.spliceColumns(at, 0, ...Array.from({ length: by }, () => [] as unknown[])) : ws.spliceColumns(at, -by);
+  const moved = (ref: string) => {
+    const r = ref.split(/\s+/).map((x) => follow(x, step, ws.name)).filter((x) => !x.includes("#REF!"));
+    return r.length ? r.join(" ") : undefined;
+  };
+  for (const m of merges) {
+    const r = moved(m);
+    if (r && /:/.test(r) && r.split(":")[0] !== r.split(":")[1]) ws.mergeCells(r);
+  }
+  if (typeof ws.autoFilter === "string") ws.autoFilter = moved(ws.autoFilter) as never;
+  if (ws.pageSetup?.printArea) ws.pageSetup.printArea = ws.pageSetup.printArea.split("&&").map((r) => moved(r)).filter(Boolean).join("&&") || (undefined as never);
+  inner.conditionalFormattings = inner.conditionalFormattings.flatMap((c) => {
+    const ref = moved(c.ref);
+    return ref ? [{ ...c, ref }] : [];
+  });
+  // Validations are kept by cell address.
+  const checks = inner.dataValidations.model;
+  inner.dataValidations.model = Object.fromEntries(Object.entries(checks).flatMap(([address, v]) => {
+    const range = address.startsWith("range:");
+    const to = moved(range ? address.slice(6) : address);
+    return to ? [[range ? `range:${to}` : to, v]] : [];
+  }));
+  for (const t of tables) {
+    const to = moved(t.was);
+    if (!to) {
+      delete inner.tables[t.model.name];
+      continue;
+    }
+    if (kind === "col") {
+      // Its columns are the sheet's: those inserted or removed inside it.
+      const first = t.box.left;
+      if (by < 0) t.model.columns = t.model.columns.filter((_, i) => first + i < at || first + i > at - by - 1);
+      else if (at > first && at <= t.box.right) t.model.columns.splice(at - first, 0, ...Array.from({ length: by }, () => ({ name: "" })));
+    }
+    t.model.tableRef = to;
+    if (t.model.autoFilterRef) t.model.autoFilterRef = moved(t.model.autoFilterRef) ?? to;
+  }
+  eachFormula(book, (f, on) => follow(f, step, on));
+  return step;
+}
+
+/** Every formula rewritten (results kept until Excel computes again when nothing changed in it). */
+function eachFormula(book: ExcelJS.Workbook, change: (formula: string, sheet: string) => string) {
   for (const ws of book.worksheets)
     ws.eachRow({ includeEmpty: false }, (r) =>
       r.eachCell({ includeEmpty: false }, (cell) => {
         const v = cell.value as ExcelJS.CellFormulaValue;
-        if (v && typeof v === "object" && "formula" in v && v.formula) {
-          const f = shift(v.formula, ws.name === sheet);
-          if (f !== v.formula) cell.value = { formula: f } as ExcelJS.CellFormulaValue;
-        }
+        if (!v || typeof v !== "object" || !("formula" in v) || !v.formula) return;
+        const f = change(v.formula, ws.name);
+        if (f !== v.formula) cell.value = { formula: f } as ExcelJS.CellFormulaValue;
       }),
     );
+}
+
+type TableModel = { name: string; tableRef?: string; autoFilterRef?: string; headerRow?: boolean; columns: { name: string }[] };
+const tablesOf = (ws: ExcelJS.Worksheet) =>
+  Object.values((ws as unknown as { tables: Record<string, { table?: TableModel }> }).tables ?? {}).flatMap((t) => {
+    const model = t.table;
+    return model?.tableRef ? [{ model, box: boxOf(ws, model.tableRef) }] : [];
+  });
+
+/** A table's column names are its header cells (Excel repairs the file otherwise). */
+function syncTables(ws: ExcelJS.Worksheet) {
+  for (const { model, box } of tablesOf(ws)) {
+    if (model.headerRow === false) continue;
+    const used = new Set<string>();
+    model.columns.forEach((c, i) => {
+      const cell = ws.getCell(box.top, box.left + i);
+      let name = cellText(cell.value, false).trim() || `Column${i + 1}`;
+      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${name.replace(/ \d+$/, "")} ${n}`;
+      used.add(name.toLowerCase());
+      if (cell.value !== name) cell.value = name;
+      c.name = name;
+    });
+  }
 }
 
 export type Op =
@@ -395,11 +440,11 @@ export type Op =
 const lineNumber = (v: number | string) => (typeof v === "number" ? v : /^\d+$/.test(v) ? Number(v) : colNumber(v));
 
 /** Applies the operations in order on the workbook (in memory); throws at the first that cannot be done. */
-export function applyOps(book: ExcelJS.Workbook, ops: Op[]) {
+export function applyOps(book: ExcelJS.Workbook, ops: Op[], steps: Step[] = []) {
   const done: string[] = [];
   for (const [i, o] of ops.entries()) {
     try {
-      done.push(applyOne(book, o));
+      done.push(applyOne(book, o, steps));
     } catch (e) {
       throw new Error(`Operation ${i + 1} (${o.op}): ${e instanceof Error ? e.message : String(e)}${i ? ` (nothing was saved; ${i} operation(s) before it were fine)` : " (nothing was saved)"}`);
     }
@@ -407,7 +452,7 @@ export function applyOps(book: ExcelJS.Workbook, ops: Op[]) {
   return done;
 }
 
-function applyOne(book: ExcelJS.Workbook, o: Op): string {
+function applyOne(book: ExcelJS.Workbook, o: Op, steps: Step[]): string {
   const at = (ref: string) => target(book, "sheet" in o ? o.sheet : undefined, ref);
   switch (o.op) {
     case "set": {
@@ -461,18 +506,14 @@ function applyOne(book: ExcelJS.Workbook, o: Op): string {
     case "delete_rows": {
       const ws = sheetOf(book, o.sheet);
       const n = o.count ?? 1, start = lineNumber(o.at);
-      if (o.op === "insert_rows") ws.spliceRows(start, 0, ...Array.from({ length: n }, () => [] as unknown[]));
-      else ws.spliceRows(start, n);
-      shiftFormulas(book, ws.name, "row", start, o.op === "insert_rows" ? n : -n);
+      steps.push(restructure(book, ws, "row", start, o.op === "insert_rows" ? n : -n));
       return `${o.op === "insert_rows" ? "inserted" : "removed"} ${n} row(s) at ${start}`;
     }
     case "insert_columns":
     case "delete_columns": {
       const ws = sheetOf(book, o.sheet);
       const n = o.count ?? 1, start = lineNumber(o.at);
-      if (o.op === "insert_columns") ws.spliceColumns(start, 0, ...Array.from({ length: n }, () => [] as unknown[]));
-      else ws.spliceColumns(start, n);
-      shiftFormulas(book, ws.name, "col", start, o.op === "insert_columns" ? n : -n);
+      steps.push(restructure(book, ws, "col", start, o.op === "insert_columns" ? n : -n));
       return `${o.op === "insert_columns" ? "inserted" : "removed"} ${n} column(s) at ${colName(start)}`;
     }
     case "merge":
@@ -506,21 +547,21 @@ function applyOne(book: ExcelJS.Workbook, o: Op): string {
     case "rename_sheet": {
       const ws = sheetOf(book, o.sheet);
       const old = ws.name;
+      const step: Step = { kind: "rename", from: old, to: o.name };
+      ownFormulas(book);
       ws.name = o.name;
-      // Formulas that name it follow.
-      const re = new RegExp(`(^|[^A-Za-z_])(?:'${old.replace(/'/g, "''").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}'|${old.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})!`, "g");
-      const now = /^[A-Za-z_][\w.]*$/.test(o.name) ? o.name : `'${o.name.replace(/'/g, "''")}'`;
-      for (const w of book.worksheets) w.eachRow({ includeEmpty: false }, (r) => r.eachCell({ includeEmpty: false }, (c) => {
-        const v = c.value as ExcelJS.CellFormulaValue;
-        if (v && typeof v === "object" && "formula" in v && v.formula && re.test(v.formula)) c.value = { formula: v.formula.replace(re, `$1${now}!`) } as ExcelJS.CellFormulaValue;
-        re.lastIndex = 0;
-      }));
+      eachFormula(book, (f) => follow(f, step));
+      steps.push(step);
       return `sheet "${old}" renamed "${o.name}"`;
     }
     case "delete_sheet": {
       const ws = sheetOf(book, o.sheet);
       if (book.worksheets.length === 1) throw new Error("A workbook keeps at least one sheet.");
+      const step: Step = { kind: "delete", sheet: ws.name };
+      ownFormulas(book);
       book.removeWorksheet(ws.id);
+      eachFormula(book, (f) => follow(f, step));
+      steps.push(step);
       return `sheet "${o.sheet}" removed`;
     }
     case "sheet": {

@@ -5,36 +5,8 @@
     {
       "idx": 0,
       "version": "6",
-      "when": 1797409035559,
+      "when": 1797922603200,
       "tag": "0000_init",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "6",
-      "when": 1797426208464,
-      "tag": "0001_report_folder",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "6",
-      "when": 1797430947092,
-      "tag": "0002_layout_presentation",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "6",
-      "when": 1797433607294,
-      "tag": "0003_workbook",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "6",
-      "when": 1797839473743,
-      "tag": "0004_conversation_tabs",
       "breakpoints": true
     }
   ]

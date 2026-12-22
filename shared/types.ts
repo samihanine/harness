@@ -1,5 +1,5 @@
 /** Types shared by the browser and the server: what a chat request carries and the events it streams back. */
-import type { ComputerFolder, Viewer } from "./tabs";
+import type { Viewer } from "./tabs";
 
 /** A Power BI item: `appId` when opened from a Power BI app, `groupId` its workspace (none: My workspace). */
 export type Ref = { id: string; groupId?: string; appId?: string };
@@ -9,31 +9,27 @@ export type ReportAccess = "view" | "edit";
 export type ReportRef = Ref & { name: string; datasetId?: string; datasetGroupId?: string; access?: ReportAccess; webUrl?: string };
 export type DatasetRef = Ref & { name: string; access?: "view" | "edit" };
 
-export type ScreenId = "chat" | "trainer" | "builder" | "scientist" | "excel" | "presenter" | "teams";
+/** Where a conversation takes place: the app's chat, or a Teams chat an assistant answers in. */
+export type ScreenId = "chat" | "teams";
 
-/** An element of the database a screen works on (src/prompts/tables.ts says what each is). */
-export type ItemKind = "report" | "dataset" | "presentation" | "analysis" | "messenger" | "layout" | "resource" | "workbook";
+/** An element of the database (src/prompts/tables.ts says what each is). */
+export type ItemKind = "report" | "dataset" | "messenger" | "layout" | "resource";
 export type ItemRef = { kind: ItemKind; id: number };
 
-/** A file sent to the server (image for the AI, Excel / CSV for the Data Scientist, PowerPoint for the Presenter). */
+/** A file sent to the server with a message (copied into the conversation's folder). */
 export type FileRef = { id: string; name: string; type: string; size: number };
 
-/**
- * What a message is about, sent with it: the element it may change (`item`: the screen's report, presentation,
- * analysis…), the library items it may only read (`inspirations`), the documents given whole (`resources`), files
- * attached. Everything else the AI reads in the database.
- */
+/** What a message comes with: the tabs open next to the chat, and in Teams the assistant and what it works with. */
 export type ChatScope = {
-  item?: ItemRef;
+  viewer?: Viewer;
+  teams?: { messengerId: number; chat: string; chatId: string };
+  /** Teams: the reports and models the assistant works with, its documents (resource ids). */
   inspirations?: ItemRef[];
   resources?: number[];
-  files?: FileRef[];
-  /** The general chat: its viewer's tabs, and the folders of the computer the user opened (by name). */
-  viewer?: Viewer;
-  folders?: ComputerFolder[];
-  /** Teams: the assistant and the chat it answers in. */
-  teams?: { messengerId: number; chat: string; chatId: string };
 };
+
+/** What the assistant asks the user before doing it: a script to run, files to delete. */
+export type Approval = { kind: "script" | "delete" | "action"; title: string; /** The script, the files… */ detail?: string; language?: string };
 
 export type AskQuestion = { question: string; options: string[]; multiple?: boolean };
 
@@ -45,16 +41,18 @@ export type ChatEvent =
   | { type: "tool"; id: string; name: string; args: unknown; status: "running" | "done" | "error"; result?: string; images?: number; ms?: number }
   /** A tool the browser runs (it holds the embedded report): answered with POST /api/chat/tool-result. */
   | { type: "client_tool"; callId: string; name: string; args: unknown }
+  /** The assistant waits for the user's go-ahead: answered with POST /api/chat/tool-result (result: approved). */
+  | { type: "approval"; callId: string; approval: Approval }
   | { type: "ask"; message?: string; questions: AskQuestion[] }
-  /** Something changed that the screen shows: `doc` (the new document), `reload` (the report was saved)… */
+  /** Something changed that the screen shows: `files` (paths of the project), `tab` (a file to open), `reload` (a report drawn again)… */
   | { type: "effect"; name: string; data?: unknown }
   | { type: "done"; usage?: { input: number; output: number } }
   | { type: "error"; error: string };
 
-/** What the browser keeps of a conversation (IndexedDB) and shows. */
+/** A conversation as it is kept (message rows) and shown. */
 export type ChatItem =
-  | { kind: "user"; text: string; files?: FileRef[] }
-  | { kind: "assistant"; text: string; tools: { id: string; name: string; args: unknown; status: "running" | "done" | "error"; result?: string; images?: number; ms?: number }[]; ask?: { message?: string; questions: AskQuestion[] }; error?: string; running?: boolean; /** Files the assistant sent with its answer. */ files?: FileRef[] };
+  | { kind: "user"; text: string; /** Files attached (their paths in the conversation's folder once sent). */ files?: (FileRef & { path?: string })[] }
+  | { kind: "assistant"; text: string; tools: { id: string; name: string; args: unknown; status: "running" | "done" | "error"; result?: string; images?: number; ms?: number }[]; ask?: { message?: string; questions: AskQuestion[] }; error?: string; running?: boolean; /** Files of the project the turn made or changed. */ changed?: string[] };
 
 export type ChatRequest = {
   conversationId: string;
@@ -62,6 +60,8 @@ export type ChatRequest = {
   message: string;
   files?: FileRef[];
   scope: ChatScope;
+  /** A new conversation's project (none: a folder of its own). */
+  projectId?: number;
   /** The conversation so far as text, used when the server no longer holds it (restarted). */
   transcript?: string;
 };
@@ -72,12 +72,14 @@ export type Provider = "anthropic" | "maia" | "maia-web" | "claude-code";
 
 /** Public view of the settings: secrets are never sent to the browser, only whether they are set. */
 export type PublicSettings = {
-  general: { primaryColor: string; screens: Record<ScreenId, boolean>; mascot: boolean; language?: string };
+  general: { primaryColor: string; mascot: boolean };
   ai: {
     provider: Provider;
     model: string;
     effort: "low" | "medium" | "high";
     maxSteps: number;
+    /** Scripts the assistant writes: asked before each one, or run at once. */
+    scripts: "ask" | "allow";
     anthropic: { keySet: boolean };
     maia: { url: string; clientIdSet: boolean; clientSecretSet: boolean; maison: string; useCaseId: string; environment: string };
     /** MAIA web (maia.lvmh.com API): whether tokens are pasted, when they expire, whose they are. */
@@ -105,6 +107,5 @@ export type SettingsPatch = {
   confluence?: Partial<{ url: string; email: string; key: string }>;
 };
 
-export const SCREENS: ScreenId[] = ["chat", "trainer", "builder", "scientist", "excel", "presenter", "teams"];
 
 

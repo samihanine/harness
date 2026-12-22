@@ -71,7 +71,7 @@ export function joinBlocks(blocks: string[]) {
 }
 
 /** A picture's source: a bare file name is one of the layouts' pictures. */
-export const normSrc = (s: string) => (/^(https?:|asset:|file:|layout:|data:)/.test(s) ? s : `layout:${s}`);
+export const normSrc = (s: string) => (/^(https?:|asset:|file:|layout:|project:|data:)/.test(s) ? s : `layout:${s}`);
 
 /** A visual's link from its page's link and its name (or the link itself). */
 export const visualUrl = (page: string, v: string) => (/^https?:/.test(v) ? v : `${page.replace(/[?#].*$/, "").replace(/\/+$/, "")}/${v}`);

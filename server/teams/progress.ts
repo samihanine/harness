@@ -3,13 +3,13 @@ export const TYPING = "est en train d'écrire…";
 export const THINKING = "réfléchit…";
 
 const LABELS: [RegExp, string][] = [
-  [/^(run_dax|test_measure|get_measure|search_model|describe_table|model_structure|load_dax|model_grid)$/, "interroge les données…"],
-  [/^(report_image|look_at_report)$/, "capture du rapport et export des images en cours…"],
-  [/^(read_attachment|look_at_message|read_chat)$/, "lit les messages et pièces jointes…"],
-  [/^(create_powerbi|add_page|add_visual|add_visuals|update_visual|format_visual|layout_page|place_visuals|remove_item|report_measure|write_definition_file)$/, "construit le rapport Power BI…"],
-  [/^(save_report|discard_changes)$/, "enregistre le rapport Power BI…"],
-  [/^(create_excel|write_range|format_range|conditional_format|data_validation|sheet_action|create_table|add_chart|load_dax|read_range|look_at_sheet|workbook_info)$/, "travaille sur le fichier Excel…"],
-  [/^(create_presentation|write_deck|edit_slides)$/, "prépare la présentation PowerPoint…"],
+  [/^(run_dax|sql|describe_tables|get_visual_data|query_files|check_analysis)$/, "interroge les données…"],
+  [/^(get_report_screenshot|send_report_picture|preview_report)$/, "capture du rapport et export des images en cours…"],
+  [/^(read_attachment|look_at_message|read_chat|import_message_file|search_documents|read_document)$/, "lit les messages et documents…"],
+  [/^(report_outline|read_report_files|write_report_files|add_report_visuals)$/, "construit le rapport Power BI…"],
+  [/^(excel_outline|read_excel|edit_excel)$/, "travaille sur le fichier Excel…"],
+  [/^(get_slide_screenshot|copy_layout|read_powerpoint)$/, "prépare la présentation PowerPoint…"],
+  [/^(create_document|write_file|edit_file)$/, "prépare le document…"],
   [/^(attach_document)$/, "prépare les pièces jointes…"],
   [/^(send_gif)$/, "choisit un GIF…"],
 ];

@@ -1,35 +1,27 @@
-/** The files a Teams answer attaches, made when it is sent (the document as it is then: rows, or a report's folder). */
-import { analysisXlsx } from "../analysis/xlsx";
-import { folderFiles, folderReport, folderReportPbix } from "../folders/report";
-import { presentationDeck } from "../presenter/deck";
-import { deckPptx } from "../slides/render";
-import { row } from "../db";
-
+/** The files a Teams answer attaches, made when it is sent (the document as it is then, in the chat's folder). */
 import { readFile } from "node:fs/promises";
-import { workbookFile } from "../workbook/engine";
+import { fileName, kindOf } from "@shared/files";
+import type { MessengerCapabilities } from "@shared/messenger";
+import { typeOf } from "@/tools/files/files";
+import { projectRow, resolvePath } from "../projects";
+import { exportDocument } from "../projects/documents";
 
-export type AttachmentRequest = { kind: "report" | "presentation" | "analysis" | "workbook"; id: number };
+/** A document of the chat's folder. */
+export type AttachmentRequest = { projectId: number; path: string };
 export type AttachmentData = { name: string; data: Uint8Array; type: string };
 
-const safe = (s: string) => s.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120);
+/** The ability a document needs (undefined: any assistant that makes documents). */
+export function capabilityOf(path: string): keyof MessengerCapabilities | undefined {
+  const kind = kindOf(path, !fileName(path).includes("."));
+  if (kind === "builder" || /\.pbix$/i.test(path)) return "powerbi";
+  if (kind === "presenter" || /\.pptx$/i.test(path)) return "powerpoint";
+  if (kind === "excel" || kind === "csv" || kind === "analysis") return "excel";
+  return undefined;
+}
 
-export async function attachmentData(request: AttachmentRequest): Promise<AttachmentData> {
-  if (request.kind === "workbook") {
-    // The Excel file as changed (the sent file with the assistant's changes).
-    const w = row<{ name: string }>("SELECT name FROM workbook WHERE id = ?", request.id);
-    if (!w) throw new Error("Workbook not found.");
-    return { name: `${safe(w.name)}.xlsx`, data: new Uint8Array(await readFile(workbookFile(request.id))), type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
-  }
-  if (request.kind === "analysis") {
-    const a = row<{ title: string }>("SELECT title FROM analysis WHERE id = ?", request.id);
-    if (!a) throw new Error("Analysis not found.");
-    return { name: `${safe(a.title)}.xlsx`, data: await analysisXlsx(request.id), type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
-  }
-  if (request.kind === "presentation") {
-    const deck = presentationDeck(request.id);
-    return { name: `${safe(deck.title)}.pptx`, data: await deckPptx(deck.markdown, deck.templates, deck.title), type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" };
-  }
-  const r = folderReport(request.id);
-  if (!r || r.kind !== "pbix" || r.folder_place !== "server") throw new Error("Builder report not found.");
-  return { name: `${safe(r.name)}.pbix`, data: await folderReportPbix(r.id, await folderFiles(r)), type: "application/octet-stream" };
+export async function attachmentData(a: AttachmentRequest): Promise<AttachmentData> {
+  const project = projectRow(a.projectId);
+  const kind = kindOf(a.path, /\.Report$/i.test(a.path));
+  if (kind === "presenter" || kind === "analysis" || kind === "builder") return exportDocument(project, a.path);
+  return { name: fileName(a.path), data: new Uint8Array(await readFile(resolvePath(project, a.path))), type: typeOf(a.path) };
 }

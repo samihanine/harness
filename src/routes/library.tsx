@@ -5,9 +5,9 @@
  */
 import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { BarChart3Icon, BotIcon, DatabaseIcon, DownloadIcon, FileTextIcon, FlaskConicalIcon, LayoutTemplateIcon, Loader2Icon, MessagesSquareIcon, PlusIcon, PresentationIcon, RefreshCwIcon, SheetIcon, TableIcon } from "lucide-react";
+import { BarChart3Icon, BotIcon, DatabaseIcon, DownloadIcon, FileTextIcon, LayoutTemplateIcon, Loader2Icon, MessagesSquareIcon, PlusIcon, RefreshCwIcon, TableIcon } from "lucide-react";
 import { toast } from "sonner";
-import { Workspace } from "@/components/workspace";
+import { Page } from "@/components/page";
 import { DataGrid } from "@/components/data-grid";
 import { AddDialog, AddProgress, linksOf, useAddMany } from "@/components/pickers";
 import { Button } from "@/components/ui/button";
@@ -18,30 +18,27 @@ import { useLocal } from "@/lib/store";
 
 export const Route = createFileRoute("/library")({ component: Library, validateSearch: (q: Record<string, unknown>) => ({ tab: typeof q.tab === "string" ? q.tab : undefined }) });
 
-type TabId = "dataset" | "report" | "resource" | "presentation" | "analysis" | "workbook" | "layout" | "messenger" | "conversation" | "tables";
+type TabId = "dataset" | "report" | "resource" | "layout" | "messenger" | "conversation" | "tables";
 const TABS: { id: TabId; label: string; icon: React.ReactNode; hint: string }[] = [
   { id: "dataset", label: "Semantic models", icon: <DatabaseIcon />, hint: "Power BI models added by their link: their tables, columns, measures and relationships are read when added (Refresh reads them again). Public ones are everyone's." },
-  { id: "report", label: "Reports", icon: <BarChart3Icon />, hint: "Power BI reports: added by link (read only: shown and taken as inspiration) or Builder reports — folders of PBIR files changed by the assistant. Its definition is read when the access allows it, else it is embed only." },
+  { id: "report", label: "Reports", icon: <BarChart3Icon />, hint: "Power BI reports added by their link: opened in a project as a report view, or taken as inspiration. Its definition is read when the access allows it, else it is embed only." },
   { id: "resource", label: "Documents", icon: <FileTextIcon />, hint: "SharePoint / OneDrive documents by their link (a folder's link adds its files) and Confluence pages, read as markdown. The assistant finds them by their name and description: write a good description." },
-  { id: "presentation", label: "Presentations", icon: <PresentationIcon />, hint: "Your presentations (Presenter): slides, their Power BI views and filters." },
-  { id: "analysis", label: "Analyses", icon: <FlaskConicalIcon />, hint: "Your analyses (Data Scientist): sources, tables, columns, filters, formats." },
-  { id: "workbook", label: "Workbooks", icon: <SheetIcon />, hint: "Your Excel workbooks (Excel screen): their files are changed by the assistant; here only their name and description." },
   { id: "layout", label: "Layouts", icon: <LayoutTemplateIcon />, hint: "Slide layouts: the company's (built in) and everyone's public ones, reusable in every presentation." },
-  { id: "messenger", label: "Teams assistants", icon: <BotIcon />, hint: "Your Teams assistants and their settings." },
-  { id: "conversation", label: "Conversations", icon: <MessagesSquareIcon />, hint: "Your conversations with the assistants." },
+  { id: "messenger", label: "Teams assistants", icon: <BotIcon />, hint: "Your Teams assistants (set up in Settings › Teams)." },
+  { id: "conversation", label: "Conversations", icon: <MessagesSquareIcon />, hint: "Your conversations." },
   { id: "tables", label: "All tables", icon: <TableIcon />, hint: "Every table the assistant reads and writes." },
 ];
 const COLUMNS: Partial<Record<TabId, string[]>> = {
   dataset: ["id", "name", "description", "public", "workspace_id", "pbi_id", "warnings", "refreshed_at"],
-  report: ["id", "name", "description", "kind", "detail", "dataset_id", "public", "format", "refreshed_at"],
+  report: ["id", "name", "description", "detail", "dataset_id", "public", "format", "refreshed_at"],
   resource: ["id", "name", "description", "type", "characters", "public", "error", "modified_at", "last_refresh"],
-  presentation: ["id", "title", "description", "updated_at"],
-  analysis: ["id", "title", "description", "updated_at"],
-  workbook: ["id", "name", "description", "sheets", "size", "version", "updated_at"],
   layout: ["id", "key", "name", "description", "look", "favorite", "builtin", "public"],
   messenger: ["id", "name", "description", "enabled", "mode", "audience", "max_per_hour", "can_dax", "can_gif", "can_excel", "can_powerpoint", "can_powerbi"],
-  conversation: ["id", "screen", "title", "item_kind", "item_id", "rating", "comment", "updated_at"],
+  conversation: ["id", "title", "project_id", "rating", "comment", "updated_at"],
 };
+
+/** The report folders of the projects are rows too: shown in their project. */
+const WHERE: Partial<Record<TabId, Record<string, string>>> = { report: { kind: "library" }, conversation: { screen: "chat" } };
 
 function AddResource({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const [url, setUrl] = useState("");
@@ -119,8 +116,7 @@ function Library() {
   const info = TABS.find((t) => t.id === tab)!;
   const addable = tab === "dataset" || tab === "report" || tab === "resource";
   return (
-    <Workspace
-      screen="library"
+    <Page
       title="Library"
       tabs={TABS.map(({ id, label, icon }) => ({ id, label, icon }))}
       tab={tab}
@@ -142,8 +138,9 @@ function Library() {
             key={tab}
             table={tab}
             columns={COLUMNS[tab]}
+            where={WHERE[tab]}
             className="flex-1"
-            canAdd={!addable && tab !== "conversation" && tab !== "workbook"}
+            canAdd={!addable && tab !== "conversation"}
             actions={addable ? (r) => (
               <>
                 {tab === "resource" && <Button variant="ghost" size="icon-sm" title="Download its markdown (.md)" asChild><a href={`/api/library/resources/${r.id}/markdown`} download><DownloadIcon /></a></Button>}
@@ -160,6 +157,6 @@ function Library() {
         }} />
       )}
       <AddResource open={adding === "resource"} onOpenChange={(o) => !o && setAdding(undefined)} />
-    </Workspace>
+    </Page>
   );
 }

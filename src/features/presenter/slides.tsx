@@ -15,10 +15,10 @@ import { useRows } from "@/lib/db";
 import { get } from "@/lib/api";
 
 /** Where a picture of a slide is read from in the app. */
-export const srcUrl = (src: string) => (src.startsWith("asset:") ? `/api/assets/template/${src.slice(6)}` : src.startsWith("layout:") ? `/api/layouts/media/${src.slice(7)}` : src.startsWith("file:") ? `/api/files/${src.slice(5)}` : src);
+export const srcUrl = (src: string) => (src.startsWith("asset:") ? `/api/assets/template/${src.slice(6)}` : src.startsWith("layout:") ? `/api/layouts/media/${src.slice(7)}` : src.startsWith("file:") ? `/api/files/${src.slice(5)}` : src.startsWith("project:") ? `/api/project-pictures/${src.slice(8)}` : src);
 
 /** A layout as the engine draws it, with its row's id. */
-export type Layout = Template & { rowId: number; key: string; public?: boolean; presentationId?: number | null };
+export type Layout = Template & { rowId: number; key: string; public?: boolean };
 /** The layouts the user may use (`L<id>`: the keys of the decks), favorites first; read again when the tables change. */
 export function useTemplates(): Layout[] {
   const { data } = useRows("layout", undefined, { limit: 1 });
