@@ -12,9 +12,12 @@
  */
 export const SLIDE = { w: 13.333, h: 7.5, dpi: 96 };
 export const GOLD = "#A57C37";
-export const GREEN = "#1FA463";
+export const GREEN = "#00B050";
+/** The colors of numbered marks (an item's `@tone:`), or any #hex. */
+const TONES: Record<string, string> = { green: GREEN, red: "#E3000F", pink: "#B5476B", blue: "#0070C0" };
+export const toneOf = (t?: string) => TONES[(t ?? "").toLowerCase()] ?? (/^#[0-9a-f]{6}$/i.test(t ?? "") ? t! : GOLD);
 
-export type TextStyle = { font?: string; size?: number; color?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: "left" | "center" | "right"; valign?: "top" | "middle" | "bottom"; upper?: boolean; spacing?: number; lineHeight?: number; bullets?: boolean; fit?: boolean; hug?: boolean; rotate?: number };
+export type TextStyle = { font?: string; size?: number; color?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: "left" | "center" | "right"; valign?: "top" | "middle" | "bottom"; upper?: boolean; spacing?: number; lineHeight?: number; bullets?: boolean; /** A text is made smaller to fit its box unless `false`. */ fit?: boolean; /** The size a short text may grow to (pt), while it fits. */ max?: number; hug?: boolean; rotate?: number };
 export type Box = { x: number; y: number; w: number; h: number };
 export type Line = { color?: string; width?: number; dash?: boolean };
 type Cond = { when?: string; not?: string };
@@ -26,7 +29,7 @@ export type Element = Cond &
     | (Box & { type: "powerbi"; slot?: string })
     | (Box & { type: "view" })
     | (Box & { type: "table"; cols: number[]; headH?: number; rowH?: number; minRows?: number; headFill?: string; headColor?: string; fills?: string[]; size?: number; color?: string; boldFirst?: boolean })
-    | (Box & { type: "items"; slot?: string; direction?: "row" | "column" | "grid" | "stack"; inches?: boolean; columns?: number; gap?: number; max?: number; minH?: number; cw?: number; ch?: number; filter?: string; item: Element[] })
+    | (Box & { type: "items"; slot?: string; direction?: "row" | "column" | "grid" | "stack"; inches?: boolean; columns?: number; gap?: number; max?: number; minH?: number; /** stack: how much bigger the texts get when the box has room (1.3 = up to 30 %). */ grow?: number; /** stack: the room left makes the cells taller. */ stretch?: boolean; /** stack: the gap the room left may open (inches). */ spread?: number; valign?: "top" | "middle"; /** grid: rows filled evenly (5 items, 4 columns: 3 + 2), fewer items than columns: wider cells. */ balance?: boolean; cw?: number; ch?: number; filter?: string; item: Element[] })
   );
 export type Template = { id: string; name: string; description?: string; /** What the slide looks like (shapes, places, colors), for an agent that cannot see it. */ look?: string; example?: string; favorite?: boolean; builtin?: boolean; background?: string; elements: Element[] };
 
@@ -115,7 +118,8 @@ export function slideContent(block: string): SlideContent {
   const views: SlideContent["views"] = [];
   text = text.replace(/^@view\s+([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s+(\S+)\s*$/gm, (_, x, y, w, h, url) => (views.push({ box: { x: Number(x), y: Number(y), w: Number(w), h: Number(h) }, url }), ""));
   text = text.replace(/!\[[^\]]*\]\(([^)\s]+)[^)]*\)/g, (_, src) => (images.push(src), ""));
-  text = text.replace(/\[[^\]]*\]\((https:\/\/app\.powerbi\.com[^)\s]+)\)/g, (_, u) => (powerbi.push(u), ""));
+  // A link alone on its line is a view; inside a sentence or a field (`@link:`) it stays a link.
+  text = text.replace(/^\s*\[[^\]]*\]\((https:\/\/app\.powerbi\.com[^)\s]+)\)\s*$/gm, (_, u) => (powerbi.push(u), ""));
   text = text.replace(new RegExp(`^\\s*(${PBI.source})\\s*$`, "gm"), (_, u) => (powerbi.push(u), ""));
   let title: string | undefined;
   let subtitle: string | undefined;
@@ -166,7 +170,12 @@ export function slideContent(block: string): SlideContent {
   return { template: fields.template ?? fields.layout ?? "content", fields, title: fields.title ?? title, subtitle: fields.subtitle ?? subtitle, body: body || undefined, images: [...(fields.image ? [fields.image] : []), ...images], powerbi: [...(fields.powerbi ? [fields.powerbi] : []), ...powerbi], views, items, table, notes: fields.notes ?? notes, source: block };
 }
 
-export const parseSlides = (markdown: string) => slideBlocks(markdown).map(slideContent);
+/** The slides of a deck; each knows its number (slot `number`). */
+export const parseSlides = (markdown: string) =>
+  slideBlocks(markdown).map((b, i) => {
+    const c = slideContent(b);
+    return { ...c, fields: { number: String(i + 1), ...c.fields } };
+  });
 
 /** The links and pictures of a slide whose size or place is needed to draw it (its report page, its visuals, its pictures). */
 export function zoneKeys(c: SlideContent): string[] {
@@ -181,24 +190,48 @@ export function zoneKeys(c: SlideContent): string[] {
 
 const plain = (s: string) => s.replace(/\*\*(.+?)\*\*/g, "$1").replace(/(^|[^*])\*([^*]+)\*/g, "$1$2").replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
 
-/** The height in inches of a text in a box of this width (an estimate: a typical sans-serif's width). */
+/** A text's width in em: the letters of a wide sans-serif (Century Gothic, the widest of the slides' fonts), by kind. */
+function textWidth(s: string) {
+  let w = 0;
+  for (const ch of s) w += /[ .,;:'’!|ijl]/.test(ch) ? 0.28 : /[frtI()[\]\-/"“”•]/.test(ch) ? 0.37 : /[mwMW%@—…]/.test(ch) ? 0.9 : /[A-ZÀ-Þ&]/.test(ch) ? 0.71 : 0.57;
+  return w;
+}
+
+/** The lines a paragraph takes in a width in em, broken between words as the slides do. */
+function lineCount(p: string, width: number) {
+  let lines = 1, at = 0;
+  for (const word of p.split(/(?<=\s)/)) {
+    const w = textWidth(word), bare = textWidth(word.trimEnd());
+    if (at && at + bare > width) (lines++, (at = 0));
+    if (bare > width) lines += Math.floor(bare / width);
+    at += bare > width ? bare % width : w;
+  }
+  return lines;
+}
+
+/** The height in inches of a text in a box of this width (an estimate, on the tall side). */
 export function textHeight(text: string, size: number, w: number, o: { bold?: boolean; lineHeight?: number; rich?: boolean } = {}) {
   const em = size / 72;
-  const cw = em * (o.bold ? 0.58 : 0.54);
   const paras = text.split("\n").filter((l) => l.trim());
   let lines = 0;
   for (const p of paras) {
     const m = o.rich ? p.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/) : null;
     const indent = m ? em * 1.1 * (1 + Math.min(2, Math.floor(m[1].length / 2))) : 0;
-    lines += Math.max(1, Math.ceil((plain(m ? m[2] : p.trim()).length * cw * 1.05) / Math.max(0.2, w - indent)));
+    const bold = o.bold || /^\s*(?:[-*+]\s+)?\*\*[^*]+\*\*\s*$/.test(p);
+    lines += lineCount(plain(m ? m[2] : p.trim()), Math.max(0.2, w - indent) / (em * (bold ? 1.09 : 1.02)));
   }
-  return lines * em * (o.lineHeight ?? 1.2) + (o.rich ? Math.max(0, paras.length - 1) * em * 0.35 : 0);
+  return lines * em * (o.lineHeight ?? 1.2) + (o.rich ? paras.length * em * 0.35 : 0);
 }
 
-/** The font size (pt) at which a text fits its box: the given one, reduced down to 55 % of it. */
-export function fitSize(text: string, size: number, w: number, h: number, o: { bold?: boolean; lineHeight?: number; rich?: boolean } = {}) {
-  let s = size;
-  while (s > size * 0.55 && textHeight(text, s, w, o) > h) s -= size * 0.03;
+/** The font size (pt) at which a text fits its box: from `max` (the given size by default) down to 55 % of the given one. */
+export function fitSize(text: string, size: number, w: number, h: number, o: { bold?: boolean; lineHeight?: number; rich?: boolean; max?: number } = {}) {
+  let s = Math.max(size, o.max ?? size);
+  const over = () => {
+    const tall = textHeight(text, s, w, o);
+    // One line in a box drawn just around it is as it was meant.
+    return tall > h * 1.03 && !(s <= size && tall <= (s / 72) * (o.lineHeight ?? 1.2) * 1.01);
+  };
+  while (s > size * 0.55 && over()) s -= size * 0.03;
   return Math.round(s * 10) / 10;
 }
 
@@ -253,7 +286,7 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
   const text = (box: Box, value: string, e: Extract<Element, { type: "text" }>, k: number, rich: boolean, over?: boolean) => {
     const style = { ...(e.style ?? {}) };
     if (style.size) style.size *= k;
-    if (style.fit && style.size) style.size = fitSize(value, style.size, box.w, box.h, { bold: style.bold, lineHeight: style.lineHeight, rich });
+    if (style.fit !== false && style.size && !style.rotate) style.size = fitSize(value, style.size, box.w, box.h, { bold: style.bold, lineHeight: style.lineHeight, rich, max: style.max && style.max * k });
     // A text on its own band: the band is as wide as the text.
     if (style.hug) box = { ...box, w: Math.min(box.w, plain(value).length * ((style.size ?? 12) / 72) * (style.bold ? 0.6 : 0.55) + 0.3) };
     out.push({ ...box, type: "text", text: value, style, fill: e.fill, rich, over });
@@ -265,9 +298,12 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
     if (e.type === "shape") return void out.push({ ...box, type: "shape", shape: e.shape ?? "rect", fill: e.fill, line: e.line, radius: e.radius, shadow: e.shadow });
     if (e.type === "text") {
       const given = e.slot ? (item ? itemValue(item, e.slot) : e.slot === "body" ? body : slotValue(c, e.slot)) : undefined;
-      const value = given?.trim() ? given : e.text;
+      // A link's field: an address, or `[label](address)` (the label then replaces the layout's own text).
+      const target = e.href ? (item ? itemValue(item, e.href) : slotValue(c, e.href)) : undefined;
+      const labelled = target?.trim().match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+      const href = labelled?.[2] ?? target;
+      const value = given?.trim() ? given : (labelled?.[1] ?? e.text);
       if (!value?.trim()) return;
-      const href = e.href ? (item ? itemValue(item, e.href) : slotValue(c, e.href)) : undefined;
       text(box, value, e, k, e.slot === "body" || e.slot === "text" || e.slot === "rich", undefined);
       if (href) (out[out.length - 1] as Extract<Drawn, { type: "text" }>).href = href;
       return;
@@ -300,44 +336,79 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
           ? ({ ...inner, w: inner.w <= 0 ? cw - inner.x + inner.w : inner.w, h: inner.h <= 0 ? ch - inner.y + inner.h : inner.h } as Element)
           : ({ ...inner, x: inner.x * cw, y: inner.y * ch, w: inner.w * cw, h: inner.h * ch } as Element);
       if (dir === "stack") {
-        // Cells as tall as their text needs (the whole list shrunk to fit the box).
+        // Cells as tall as their text needs; a list too long for its box is drawn smaller as a whole (texts, numbers, paddings).
+        const small = (inner: Element, k: number): Element => (k >= 1 ? inner : ({ ...inner, x: inner.x < e.w / 2 ? inner.x * k : inner.x, y: inner.y * k, ...(inner.w > 0 && { w: inner.w * k }), ...(inner.h > 0 && { h: inner.h * k }) } as Element));
         const heights = (k: number) =>
           list.map((it) => {
-            let h = e.minH ?? 0.4;
-            for (const el of e.item) {
-              if (!shown(el, it)) continue;
+            let h = (e.minH ?? 0.4) * Math.min(1, k);
+            for (const one of e.item) {
+              if (!shown(one, it)) continue;
+              const el = small(one, k);
               const w = el.w <= 0 ? e.w - el.x + el.w : el.w;
               if (el.type === "text" && (el.grow || el.h <= 0)) {
                 const v = el.slot ? itemValue(it, el.slot) : el.text;
-                if (v?.trim()) h = Math.max(h, el.y + textHeight(v, (el.style?.size ?? 12) * k, w, { bold: el.style?.bold, lineHeight: el.style?.lineHeight, rich: el.slot === "body" || el.slot === "text" || el.slot === "rich" }) + 0.08);
+                if (v?.trim()) h = Math.max(h, el.y + textHeight(v, (el.style?.size ?? 12) * k, w, { bold: el.style?.bold, lineHeight: el.style?.lineHeight, rich: el.slot === "body" || el.slot === "text" || el.slot === "rich" }) + 0.08 * Math.min(1, k));
               } else if (el.h > 0) h = Math.max(h, el.y + el.h);
             }
             return h;
           });
-        let k = 1;
+        let k = Math.max(1, e.grow ?? 1);
         let hs = heights(k);
-        const total = () => hs.reduce((a, b) => a + b, 0) + gap * (list.length - 1);
-        while (total() > e.h && k > 0.6) hs = heights((k -= 0.04));
-        const squeeze = total() > e.h ? (e.h - gap * (list.length - 1)) / hs.reduce((a, b) => a + b, 0) : 1;
-        let y = e.y + dy;
+        const gapOf = () => gap * Math.min(1, k);
+        const total = () => hs.reduce((a, b) => a + b, 0) + gapOf() * (list.length - 1);
+        while (total() > e.h && k > 0.5) hs = heights((k -= 0.02));
+        const squeeze = total() > e.h ? (e.h - gapOf() * (list.length - 1)) / hs.reduce((a, b) => a + b, 0) : 1;
+        // The room left: taller cells, then wider gaps, then the list in the middle of its box.
+        const room = Math.max(0, e.h - total());
+        const taller = e.stretch ? room / list.length : 0;
+        const open = !e.stretch && e.spread && list.length > 1 ? Math.min(gapOf() + room / (list.length - 1), Math.max(gapOf(), e.spread)) : gapOf();
+        const left = e.stretch ? 0 : Math.max(0, room - (open - gapOf()) * (list.length - 1));
+        let y = e.y + dy + (e.valign === "middle" ? left / 2 : 0);
         list.forEach((it, i) => {
-          const ch = hs[i] * squeeze;
-          for (const inner of e.item) add(place(inner, e.w, ch), it, e.x + dx, y, k);
-          y += ch + gap;
+          const ch = hs[i] * squeeze + taller;
+          for (const inner of e.item) add(place(small(inner, k), e.w, ch), it, e.x + dx, y, k);
+          y += ch + open;
         });
         return;
       }
-      const cols = dir === "row" ? list.length : dir === "grid" ? Math.max(1, e.columns ?? 3) : 1;
+      const most = Math.max(1, e.columns ?? 3);
+      const cols = dir === "row" ? list.length : dir === "grid" ? (e.balance ? Math.ceil(list.length / Math.ceil(list.length / most)) : most) : 1;
       const rows = Math.ceil(list.length / cols);
       const cw = e.cw ? Math.min(e.cw, (e.w - gap * (cols - 1)) / cols) : (e.w - gap * (cols - 1)) / cols;
       const ch = e.ch ?? (dir === "row" ? e.h : (e.h - gap * (rows - 1)) / rows);
       const left = e.cw ? (e.w - (cw * Math.min(cols, list.length) + gap * (Math.min(cols, list.length) - 1))) / 2 : 0;
+      // The same text of every cell at one size: the one at which the longest fits.
+      const cells = e.item.map((inner) => {
+        const p = place(inner, cw, ch);
+        if (p.type !== "text" || !p.style?.size || p.style.fit === false || p.style.rotate) return p;
+        const { size, bold, lineHeight, max } = p.style;
+        const rich = p.slot === "body" || p.slot === "text" || p.slot === "rich";
+        const sizes = list.filter((it) => shown(p, it)).flatMap((it) => {
+          const v = p.slot ? itemValue(it, p.slot) : p.text;
+          return v?.trim() ? [fitSize(v, size, p.w, p.h, { bold, lineHeight, rich, max })] : [];
+        });
+        return sizes.length ? { ...p, style: { ...p.style, size: Math.min(...sizes), max: undefined } } : p;
+      });
       list.forEach((it, i) => {
         const cx = e.x + dx + left + (i % cols) * (cw + gap);
         const cy = e.y + dy + Math.floor(i / cols) * (ch + gap);
-        for (const inner of e.item) add(place(inner, cw, ch), it, cx, cy, k);
+        for (const cell of cells) add(cell, it, cx, cy, k);
       });
     }
+  };
+
+  /** A numbered mark: a frame around what the legend describes, its number on a corner no other number holds. */
+  const taken: Box[] = [];
+  const mark = (r: Box, num: string, tone: string, corner: "left" | "right" = "left") => {
+    out.push({ ...r, type: "shape", shape: "rect", line: { color: tone, width: 2 }, over: true });
+    const d = 0.33;
+    const at = (side: "left" | "right", bottom = false): Box => ({ x: Math.min(SLIDE.w - d - 0.02, Math.max(0.02, side === "left" ? r.x - d * 0.55 : r.x + r.w - d * 0.45)), y: Math.min(SLIDE.h - d - 0.02, Math.max(0.02, (bottom ? r.y + r.h : r.y) - d * 0.55)), w: d, h: d });
+    const other = corner === "left" ? "right" : "left";
+    const free = (b: Box) => !taken.some((t) => Math.abs(t.x - b.x) < d && Math.abs(t.y - b.y) < d);
+    const box = [at(corner), at(other), at(corner, true), at(other, true)].find(free) ?? at(corner);
+    taken.push(box);
+    out.push({ ...box, type: "shape", shape: "ellipse", fill: tone, shadow: true, over: true });
+    text(box, num, { type: "text", x: 0, y: 0, w: 0, h: 0, style: { size: 13, color: "#FFFFFF", align: "center", valign: "middle", fit: false } }, 1, false, true);
   };
 
   /** A markdown table as cells: a header row, then the rows (empty ones added up to `minRows`). */
@@ -373,13 +444,7 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
 
   /** The report view: a Power BI page (cropped to its marks or to `crop`) or pictures, with the numbered marks of the legend. */
   const view = (box: Box) => {
-    const marks: { num: string; tone: string; zone?: Box; on: number; frame: boolean }[] = c.items.flatMap((it) => (it.num && (it.fields.visual || it.fields.zone || it.fields.frame) ? [{ num: it.num, tone: it.fields.tone === "green" ? GREEN : GOLD, zone: it.fields.visual && c.powerbi[0] ? union(visualList(it.fields.visual).map((v) => zones[visualUrl(pageLink(c.powerbi[0]), v)]?.box).filter(Boolean) as Box[]) : rect(nums(it.fields.zone)), on: Number(it.fields.on ?? 1) - 1, frame: !!it.fields.frame }] : []));
-    const mark = (r: Box, num: string, tone: string, corner: "left" | "right" = "left") => {
-      out.push({ ...r, type: "shape", shape: "rect", line: { color: tone, width: 2.5 }, over: true });
-      const d = 0.32;
-      out.push({ x: Math.max(0.02, corner === "left" ? r.x - d * 0.45 : r.x + r.w - d * 0.55), y: Math.max(0.02, r.y - d * 0.45), w: d, h: d, type: "shape", shape: "ellipse", fill: tone, over: true });
-      text({ x: corner === "left" ? Math.max(0.02, r.x - d * 0.45) : r.x + r.w - d * 0.55, y: Math.max(0.02, r.y - d * 0.45), w: d, h: d }, num, { type: "text", x: 0, y: 0, w: 0, h: 0, style: { size: 11, color: "#FFFFFF", bold: true, align: "center", valign: "middle" } }, 1, false, true);
-    };
+    const marks: { num: string; tone: string; zone?: Box; on: number; frame: boolean }[] = c.items.flatMap((it) => (it.num && (it.fields.visual || it.fields.zone || it.fields.frame) ? [{ num: it.num, tone: toneOf(it.fields.tone), zone: it.fields.visual && c.powerbi[0] ? union(visualList(it.fields.visual).map((v) => zones[visualUrl(pageLink(c.powerbi[0]), v)]?.box).filter(Boolean) as Box[]) : rect(nums(it.fields.zone)), on: Number(it.fields.on ?? 1) - 1, frame: !!it.fields.frame }] : []));
     const page = c.powerbi[0];
     if (page) {
       // A visual's link: its zone of the page (once the report's structure places it), cut from the page.
@@ -397,7 +462,7 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
         const all = boxes.length ? boxes : [visual!];
         const x0 = Math.min(...all.map((b) => b.x)), y0 = Math.min(...all.map((b) => b.y));
         const x1 = Math.max(...all.map((b) => b.x + b.w)), y1 = Math.max(...all.map((b) => b.y + b.h));
-        const padX = (boxes.length ? 28 : 8) / size.w, padY = (boxes.length ? 28 : 8) / size.h;
+        const padX = (boxes.length ? 14 : 8) / size.w, padY = (boxes.length ? 14 : 8) / size.h;
         region = { x: Math.max(0, x0 - padX), y: Math.max(0, y0 - padY), w: 0, h: 0 };
         region.w = Math.min(1, x1 + padX) - region.x;
         region.h = Math.min(1, y1 + padY) - region.y;
@@ -442,6 +507,14 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
     if (isVisualLink(v.url) && z?.box) out.push({ ...fitIn(v.box, z.page, z.box), type: "powerbi", url: pageLink(v.url), region: z.box, page: z.page });
     else out.push({ ...(z && !isVisualLink(v.url) ? fitIn(v.box, z.page) : v.box), type: "powerbi", url: v.url, ...(z && !isVisualLink(v.url) ? { page: z.page } : {}) });
   }
+  // A legend beside views placed freely: its marks around the visuals it names, or a place of the slide (`@box:`).
+  if (!(c.powerbi[0] && t.elements.some((e) => e.type === "view")))
+    for (const it of c.items) {
+      if (!it.num) continue;
+      const named = visualList(it.fields.visual).flatMap((v) => c.views.filter((w) => w.url === v || w.url.replace(/[?#].*$/, "").endsWith(`/${v}`)).map((w) => w.box));
+      const box = union([...named, ...[rect(nums(it.fields.box))].filter((b): b is Box => !!b)]);
+      if (box) mark({ x: box.x - 0.03, y: box.y - 0.03, w: box.w + 0.06, h: box.h + 0.06 }, it.num, toneOf(it.fields.tone));
+    }
   return out;
 }
 

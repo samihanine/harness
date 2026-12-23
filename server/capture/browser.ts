@@ -9,6 +9,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { Ref } from "@shared/types";
 import { accessToken } from "../ms/auth";
 import { staticFile } from "../static";
+import { matchPlaces, type DrawnVisual } from "../slides/places";
 
 let browser: Promise<Browser> | undefined;
 let context: BrowserContext | undefined;
@@ -454,32 +455,28 @@ export async function visualPlaces(ref: Ref, page?: string): Promise<Record<stri
       const size = target.defaultSize ?? { width: 1280, height: 720 };
       const frame = document.querySelector("#r iframe")!.getBoundingClientRect();
       const k = Math.min(frame.width / size.width, frame.height / size.height);
-      const visuals = (await target.getVisuals()).map((v: any) => ({ name: v.name, x: v.layout.x, y: v.layout.y, w: v.layout.width, h: v.layout.height }));
+      const visuals = (await target.getVisuals()).filter((v: any) => v.layout?.displayState?.mode !== 1).map((v: any) => ({ name: v.name, x: v.layout.x, y: v.layout.y, w: v.layout.width, h: v.layout.height }));
       return { k, ox: (frame.width - size.width * k) / 2, oy: (frame.height - size.height * k) / 2, visuals };
     }, page);
     const frame = e.page.frames().find((f) => /reportEmbed/i.test(f.url()));
     if (!frame) return {};
-    // Each drawn visual: its box, and the origin of what holds it (the page, or its group).
-    const drawn: { x: number; y: number; w: number; h: number; hx: number; hy: number }[] = await frame.evaluate(() =>
-      [...document.querySelectorAll("visual-container")].flatMap((host) => {
-        const inner = (host.querySelector(".visualContainer") ?? host.firstElementChild) as HTMLElement | null;
-        if (!inner) return [];
-        const r = inner.getBoundingClientRect();
-        const h = host.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 ? [{ x: r.x, y: r.y, w: r.width, h: r.height, hx: h.x, hy: h.y }] : [];
-      }),
-    );
     const { k, ox, oy, visuals } = api;
-    const near = (a: number, b: number) => Math.abs(a - b) <= 4;
-    const out: Record<string, { x: number; y: number }> = {};
-    for (const v of visuals) {
-      // The same size, at the same place within what holds it.
-      const d = drawn.find((d) => near(d.w / k, v.w) && near(d.h / k, v.h) && near((d.x - d.hx) / k, v.x) && near((d.y - d.hy) / k, v.y));
-      if (!d) continue;
-      const x = (d.x - ox) / k, y = (d.y - oy) / k;
-      if (!near(x, v.x) || !near(y, v.y)) out[v.name] = { x: Math.round(x), y: Math.round(y) };
+    // A page just opened is drawn little by little: read again until every visual is found (5 seconds at most).
+    const end = Date.now() + 5_000;
+    for (;;) {
+      const drawn: DrawnVisual[] = await frame.evaluate(() =>
+        [...document.querySelectorAll("visual-container")].flatMap((host) => {
+          const inner = (host.querySelector(".visualContainer") ?? host.firstElementChild) as HTMLElement | null;
+          if (!inner) return [];
+          const r = inner.getBoundingClientRect();
+          const h = host.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? [{ x: r.x, y: r.y, w: r.width, h: r.height, hx: h.x, hy: h.y }] : [];
+        }),
+      );
+      const found = matchPlaces(visuals, drawn.map((d) => ({ x: (d.x - ox) / k, y: (d.y - oy) / k, w: d.w / k, h: d.h / k, hx: (d.hx - ox) / k, hy: (d.hy - oy) / k })));
+      if (!found.missing || Date.now() > end) return found.moved;
+      await e.page.waitForTimeout(400);
     }
-    return out;
   });
 }
 

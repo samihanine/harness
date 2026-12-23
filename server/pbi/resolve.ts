@@ -28,7 +28,7 @@ export async function resolveReport(r: Ref): Promise<ReportRef> {
     (meta.datasetId ? (await datasetCatalog().catch(() => [])).find((d) => d.id === meta.datasetId)?.groupId : undefined) ??
     (at.appId ? undefined : at.groupId);
   if (at.appId) discoverReport({ id: r.id, name: meta.name, appId: at.appId, workspace: "App", datasetId: meta.datasetId, webUrl: meta.webUrl });
-  return { ...at, name: meta.name, datasetId: meta.datasetId, datasetGroupId: datasetGroupId ?? undefined, webUrl: meta.webUrl };
+  return { ...at, name: meta.name, datasetId: meta.datasetId, datasetGroupId: datasetGroupId ?? undefined, webUrl: meta.webUrl, embedUrl: meta.embedUrl };
 }
 
 export async function resolveDataset(r: { id: string; groupId?: string }): Promise<DatasetRef> {

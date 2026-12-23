@@ -8,22 +8,7 @@ import { row, rows } from "../db";
 import { resolveReport } from "../pbi/resolve";
 import { visualPlaces } from "../capture/browser";
 import { pictureOf } from "./render";
-
-/** The size of a PNG, JPEG or SVG. */
-function imageSize(b: Uint8Array): { w: number; h: number } | undefined {
-  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  if (b[0] === 0x89 && b[1] === 0x50) return { w: v.getUint32(16), h: v.getUint32(20) };
-  if (b[0] === 0xff && b[1] === 0xd8) {
-    for (let i = 2; i + 9 < b.length; ) {
-      if (b[i] !== 0xff) i++;
-      else if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(b[i + 1])) return { h: v.getUint16(i + 5), w: v.getUint16(i + 7) };
-      else i += 2 + v.getUint16(i + 2);
-    }
-  }
-  const head = new TextDecoder().decode(b.slice(0, 600));
-  const box = head.match(/viewBox="[\d.\s-]*?([\d.]+)[\s,]+([\d.]+)"/);
-  return box ? { w: Number(box[1]), h: Number(box[2]) } : undefined;
-}
+import { imageSize, onPage } from "./places";
 
 /** A link's report pages and visuals, from its rows (the library or a Builder report). */
 async function structureOf(url: string, _since = 0) {
@@ -36,7 +21,10 @@ async function structureOf(url: string, _since = 0) {
     name: p.name,
     displayName: p.display_name,
     size: { width: p.width, height: p.height },
-    visuals: rows<{ name: string; title: string | null; x: number; y: number; width: number; height: number }>("SELECT name, title, x, y, width, height FROM visual WHERE page_id = ?", p.id).map((v) => ({ name: v.name, title: v.title ?? undefined, position: { x: v.x, y: v.y, width: v.width, height: v.height } })),
+    visuals: rows<{ name: string; title: string | null; x: number; y: number; width: number; height: number; group_name: string | null }>("SELECT name, title, x, y, width, height, group_name FROM visual WHERE page_id = ?", p.id).map((v, _i, all) => {
+      const { x, y } = onPage(v, all);
+      return { name: v.name, title: v.title ?? undefined, position: { x, y, width: v.width, height: v.height } };
+    }),
   }));
   return { s: { pages }, link: l! };
 }

@@ -6,7 +6,7 @@ export type Ref = { id: string; groupId?: string; appId?: string };
 /** What the user may do with a report: see it, or read and change its definition. */
 export type ReportAccess = "view" | "edit";
 /** A report or a model as Power BI describes it (server/pbi/resolve.ts). */
-export type ReportRef = Ref & { name: string; datasetId?: string; datasetGroupId?: string; access?: ReportAccess; webUrl?: string };
+export type ReportRef = Ref & { name: string; datasetId?: string; datasetGroupId?: string; access?: ReportAccess; webUrl?: string; /** As the API gives it (with the `config` Power BI's PowerPoint add-in needs). */ embedUrl?: string };
 export type DatasetRef = Ref & { name: string; access?: "view" | "edit" };
 
 /** Where a conversation takes place: the app's chat, or a Teams chat an assistant answers in. */

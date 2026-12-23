@@ -7,15 +7,17 @@
  */
 import { readFile } from "node:fs/promises";
 import { projectRow, resolvePath } from "../projects";
+import JSZip from "jszip";
 import PptxGenJS from "pptxgenjs";
 import { filtersOf, parseLink, pbiFilters } from "@shared/links";
-import { deckHtml, pageLink, parseSlides, resolveSlide, slideHtml, SLIDE, templateOf, zoneKeys, type Box, type Template, type TextStyle, type Zones } from "@shared/slides";
+import { deckHtml, fitIn, pageLink, parseSlides, resolveSlide, slideHtml, SLIDE, templateOf, zoneKeys, type Box, type Drawn, type Template, type TextStyle, type Zones } from "@shared/slides";
 import { capturePage, captureReport, cropPicture, rasterize, renderHtml, renderPdfOf } from "../capture/browser";
 import { readStoredFile } from "../files";
 import { staticFile } from "../static";
 import { resolveReport } from "../pbi/resolve";
 import { layoutMedia } from "../presenter/deck";
 import { liveName, liveViews, MAX_LIVE, withLive, type LiveView } from "./live";
+import { imageSize } from "./places";
 import { zonesOf } from "./zones";
 
 type Bytes = { data: Uint8Array; mime: string };
@@ -213,7 +215,42 @@ function runs(text: string, base: Record<string, unknown>) {
 }
 
 function textOptions(s: TextStyle) {
-  return { fontFace: s.font ?? "Futura Bk BT", fontSize: s.size ?? 16, color: hex(s.color), bold: s.bold, italic: s.italic, underline: s.underline ? { style: "sng" } : undefined, rotate: s.rotate, align: s.align ?? "left", valign: s.valign ?? "top", charSpacing: s.spacing, margin: 0, lineSpacingMultiple: s.lineHeight ?? 1.1 };
+  return { fontFace: s.font ?? "Futura Bk BT", fontSize: s.size ?? 16, color: hex(s.color), bold: s.bold, italic: s.italic, underline: s.underline ? { style: "sng" } : undefined, rotate: s.rotate && (s.rotate + 360) % 360, align: s.align ?? "left", valign: s.valign ?? "top", charSpacing: s.spacing, margin: 0, /** A CSS line height of 1.2 is PowerPoint's single spacing. */ lineSpacingMultiple: Math.round(((s.lineHeight ?? 1.2) / 1.2) * 100) / 100 };
+}
+
+/**
+ * A picture in its box as the app draws it: `cover` cut to the box's proportions, `contain` the largest that fits.
+ * (pptxgenjs takes the given size for the picture's own: left to it, the picture is stretched.)
+ */
+function placed(data: Uint8Array, box: Box, fit: "cover" | "contain") {
+  const size = imageSize(data);
+  if (!size?.w || !size.h) return box;
+  if (fit === "contain") return fitIn(box, size);
+  return { ...box, w: size.w / 100, h: size.h / 100, sizing: { type: "cover" as const, w: box.w, h: box.h } };
+}
+
+/**
+ * pptxgenjs writes a paragraph's settings again before each of its runs: a line with a bold word loses its bullet (and
+ * the file is not valid). Only the settings at the start of each paragraph are kept.
+ */
+async function oneParagraphEach(pptx: Uint8Array): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(pptx);
+  for (const path of Object.keys(zip.files).filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p))) {
+    const xml = await zip.file(path)!.async("string");
+    zip.file(path, xml.replace(/(<\/a:r>)\s*<a:pPr(?:[^>]*\/>|[^>]*>[\s\S]*?<\/a:pPr>)/g, "$1"));
+  }
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
+/**
+ * The slide's elements as PowerPoint should stack them: a picture over the whole slide (marks drawn as one overlay)
+ * goes under the first text, else every click in PowerPoint selects it and no text can be changed.
+ */
+function stacked(drawn: Drawn[]) {
+  const first = drawn.findIndex((d) => d.type === "text");
+  const covers = (d: Drawn, i: number) => i > first && d.type === "image" && d.w * d.h >= 0.9 * SLIDE.w * SLIDE.h;
+  if (first < 0 || !drawn.some(covers)) return drawn;
+  return [...drawn.slice(0, first), ...drawn.filter(covers), ...drawn.slice(first).filter((d, i) => !covers(d, i + first))];
 }
 
 /** `live`: the Power BI views as Power BI's add-in (else pictures only). */
@@ -229,7 +266,7 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
     const t = templateOf(templates, c.template);
     const slide = pptx.addSlide();
     if (t.background) slide.background = { color: hex(t.background) };
-    for (const d of resolveSlide(t, c, zones)) {
+    for (const d of stacked(resolveSlide(t, c, zones))) {
       const box = { x: d.x, y: d.y, w: Math.max(0.01, d.w), h: Math.max(0.01, d.h) };
       if (d.type === "shape") {
         if (d.shape === "line") slide.addShape("line", { ...box, h: 0, line: { color: hex(d.line?.color ?? d.fill), width: d.line?.width ?? 1 } });
@@ -238,14 +275,14 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
         const o = textOptions(d.style);
         if (d.fill) slide.addShape("rect", { ...box, fill: { color: hex(d.fill) }, line: { type: "none" } as never });
         const value = d.style.upper ? d.text.toUpperCase() : d.text;
-        const link = d.href ? { hyperlink: { url: d.href } } : {};
+        const link = d.href ? { hyperlink: { url: d.href }, color: hex(d.style.color), underline: { style: "sng" } } : {};
         if (!d.rich) slide.addText(runs(value, link) as never, { ...box, ...o, fit: "shrink" } as never);
         else {
           const paragraphs = value.split("\n").filter((l) => l.trim()).flatMap((line, i, all) => {
             const m = line.match(/^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/);
             const level = m ? Math.min(2, Math.floor(m[1].length / 2)) : 0;
             const parts = runs(m ? m[4] : line.trim(), link);
-            parts[0].options = { ...parts[0].options, ...(m ? { bullet: m[3] ? { type: "number" } : { code: level ? "2013" : "25AA", color: hex("#A57C37") }, indentLevel: level } : {}), paraSpaceAfter: 6 };
+            parts[0].options = { ...parts[0].options, ...(m ? { bullet: m[3] ? { type: "number", numberStartAt: Number(m[3]), indent: Math.round((d.style.size ?? 16) * 1.5) } : { code: level ? "2013" : "2022", indent: Math.round((d.style.size ?? 16) * 1.1) }, indentLevel: level } : {}), paraSpaceAfter: Math.round((d.style.size ?? 16) * 0.35) };
             if (i < all.length - 1) parts[parts.length - 1].options.breakLine = true;
             return parts;
           });
@@ -256,17 +293,16 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
         if (!b) throw new Error(`Could not load presentation image: ${d.src}`);
         const data = /svg|webp|avif/.test(b.mime) ? await rasterize(b.data, b.mime, 1600) : Buffer.from(b.data);
         const mime = /svg|webp|avif/.test(b.mime) ? "image/png" : b.mime;
-        slide.addImage({ data: `data:${mime};base64,${data.toString("base64")}`, ...box, sizing: { type: d.fit === "contain" ? "contain" : "cover", w: box.w, h: box.h }, ...(d.round && { rounding: true }) });
+        slide.addImage({ data: `data:${mime};base64,${data.toString("base64")}`, ...placed(data, box, d.fit), ...(d.round && { rounding: true }) });
       } else {
         let png: Buffer;
         try { png = await powerbiPicture(d.url, d.region); }
         catch (e) { throw new Error(`Could not capture Power BI for the presentation: ${e instanceof Error ? e.message : String(e)}`); }
-        const picture = { sizing: { type: "contain" as const, w: box.w, h: box.h }, hyperlink: { url: d.url } };
         // A view that cannot be live stays a picture (its report not in the library, too many visuals).
         const views = live ? await liveViews(d.url, d.region).catch(() => []) : [];
         const fits = addins.length + views.length <= MAX_LIVE ? views : [];
         const whole = fits.length === 1 && !fits[0].region;
-        slide.addImage({ data: `data:image/png;base64,${png.toString("base64")}`, ...box, ...picture, ...(whole && { objectName: liveName(addins.length) }) });
+        slide.addImage({ data: `data:image/png;base64,${png.toString("base64")}`, ...placed(png, box, "contain"), hyperlink: { url: d.url }, ...(whole && { objectName: liveName(addins.length) }) });
         if (whole) addins.push(fits[0]);
         else
           for (const v of fits) {
@@ -278,6 +314,6 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
     }
     if (c.notes) slide.addNotes(c.notes);
   }
-  return withLive((await pptx.write({ outputType: "nodebuffer" })) as Buffer, addins);
+  return withLive(await oneParagraphEach((await pptx.write({ outputType: "nodebuffer" })) as Buffer), addins);
 }
 

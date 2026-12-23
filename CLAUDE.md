@@ -94,7 +94,10 @@ executable (the app, the headless browser's scripts and the template's pictures 
   markdown, slides separated by `---` (`template:`, `# Title`, body, `![](…)`, `**value** label` items, Power BI views);
   layouts are the Library's or the `-layout` folder's. The same HTML draws the app, the AI's pictures and the PDF; the
   PowerPoint is native and editable (pptxgenjs), its Power BI views live by default (`server/slides/live.ts`: Power BI's
-  add-in, a page or one visual each; a part of a page is one add-in per visual; `views=pictures` otherwise). Check: `scripts/checks/slides.ts`.
+  add-in, a page or one visual each; a part of a page is one add-in per visual; `views=pictures` otherwise). The add-in needs the `config` of the report's embed address (`live.ts`), without it a view stays
+  a picture. Numbered marks are native shapes drawn by the engine (items' `@visual`, `@zone`, `@box`), never an overlay
+  picture; texts fit their box and lists of any length fit theirs (`items` "stack": `grow`, `spread`, `stretch`).
+  Check: `scripts/checks/slides.ts`, `slides-fit.test.ts`, `pptx-export.test.ts`.
 - Framed Power BI (`src/routes/iframe.powerbi.tsx`): `/iframe/powerbi?report=…&page=…[&x&y&w&h]` shows one page of a
   library report (row id or Power BI id; page name or display name) with nothing around it; x, y, w, h (page pixels)
   cut a rectangle scaled to the frame, else the whole page; not found: a grey 400×200 box.

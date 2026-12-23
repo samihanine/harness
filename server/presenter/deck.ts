@@ -4,6 +4,7 @@
  * placed in inches, as shared/slides.ts draws them). The Library's layouts are used by their key, name or L<id>. The
  * app, the PDF, the PowerPoint and the pictures the AI looks at are made from this (server/slides/render.ts).
  */
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { baseName, layoutFolder } from "@shared/files";
@@ -82,12 +83,33 @@ function sourceOf(project: ProjectRow, from: string, src: string) {
   return `project:${project.id}/${parts.map(encodeURIComponent).join("/")}`;
 }
 
+const PICTURE = /\.(png|jpe?g|svg|gif|webp|avif)$/i;
+/** A picture named by an item (`@icon: access`, `@photo: images/a.png`): a file next to the deck, else one of its layouts' (any picture type). */
+function itemPicture(project: ProjectRow, path: string, src: string) {
+  const near = [folder(path), src].filter(Boolean).join("/");
+  const inLayout = `${layoutFolder(path)}/${src}`;
+  const names = PICTURE.test(src) ? [near, inLayout] : /^[\w-]+$/.test(src) ? ["svg", "png"].map((x) => `${inLayout}.${x}`) : [];
+  const there = (p: string) => {
+    try {
+      return existsSync(resolvePath(project, p));
+    } catch {
+      return false;
+    }
+  };
+  const found = names.find(there);
+  return found && sourceOf(project, "", found.replace(/ /g, "%20"));
+}
+
 /** The deck as the engine takes it: its markdown, the layouts it uses, and what is wrong. */
 export async function projectDeck(project: ProjectRow, path: string, text?: string) {
   const source = text ?? (await readFile(resolvePath(project, path), "utf8")).replace(/^\uFEFF/, "");
   const { layouts, errors } = await ownLayouts(project, path);
   const markdown = source
     .replace(/(!\[[^\]]*\]\()([^)\s]+)/g, (_, a, src) => `${a}${sourceOf(project, path, src)}`)
+    .replace(/^(@(?:icon|image|photo|picture|logo)\s*:\s*)([^\s:][^\n:]*?)[ \t]*$/gm, (all, a, src) => {
+      const found = itemPicture(project, path, src);
+      return found ? `${a}${found}` : all;
+    })
     .replace(/^(image\s*:\s*)(\S.*)$/gim, (_, a, src) => `${a}${sourceOf(project, path, String(src).trim().replace(/ /g, "%20"))}`);
   const own = layouts.map((l) => ({ ...l, elements: withSources(l.elements, (src) => sourceOf(project, `${layoutFolder(path)}/x`, src)) }));
   const templates = [...own];

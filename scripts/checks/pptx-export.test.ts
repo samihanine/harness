@@ -3,6 +3,10 @@ import JSZip from "jszip";
 import type { Template } from "@shared/slides";
 
 let fail = false;
+let noConfig = false;
+const config = Buffer.from(JSON.stringify({ clusterUrl: "https://cluster.example" })).toString("base64");
+/** A picture of a real size (4 × 2): what is cut or fitted depends on it. */
+const wide = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGOYmWYMRwzIHAB/mgmR9wXD9AAAAABJRU5ErkJggg==", "base64");
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=", "base64");
 mock.module("../../server/capture/browser", () => ({
   captureReport: async () => { if (fail) throw new Error("Report inaccessible"); return { png }; },
@@ -11,7 +15,7 @@ mock.module("../../server/capture/browser", () => ({
   viewState: async () => "H4sIAAAA",
   rasterize: async () => png, renderHtml: async () => png, renderPdfOf: async () => png,
 }));
-mock.module("../../server/pbi/resolve", () => ({ resolveReport: async (ref: { id: string }) => ref }));
+mock.module("../../server/pbi/resolve", () => ({ resolveReport: async (ref: { id: string }) => ({ ...ref, embedUrl: noConfig ? undefined : `https://app.powerbi.com/reportEmbed?reportId=${ref.id}&config=${config}` }) }));
 mock.module("../../server/slides/zones", () => ({ zonesOf: async () => ({}), visualPlacesOf: async () => ({}) }));
 process.env.HUB_DB = ":memory:";
 const { deckPptx } = await import("../../server/slides/render");
@@ -68,4 +72,41 @@ test("Pictures only, when asked", async () => {
 test("PowerPoint export fails explicitly when the Power BI image cannot be captured", async () => {
   fail = true;
   await expect(deckPptx(`template: test\npowerbi: ${link("22222222-2222-2222-2222-222222222222")}\n\n# Title`, [layout])).rejects.toThrow("Report inaccessible");
+});
+
+test("The add-in's embed address holds a config that reads as JSON; without one the view is a picture", async () => {
+  fail = false;
+  const { liveViews } = await import("../../server/slides/live");
+  const url = link("11111111-1111-1111-1111-111111111111");
+  const embed = String((await liveViews(url))[0].properties.embedUrl);
+  expect(JSON.parse(Buffer.from(new URL(embed, "https://x.y").searchParams.get("config")!, "base64").toString()).clusterUrl).toBe("https://cluster.example");
+  noConfig = true;
+  expect(await liveViews(url)).toEqual([]);
+  noConfig = false;
+});
+
+const pptxOf = async (markdown: string, t: Template) => (await JSZip.loadAsync(await deckPptx(markdown, [t], "T", { live: false }))).file("ppt/slides/slide1.xml")!.async("string");
+
+test("A photo is cut to its box, not stretched", async () => {
+  // 2:1 in a square: a quarter cut on each side.
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { createProject } = await import("../../server/projects");
+  const { asUser } = await import("../../server/db");
+  const { userOf } = await import("../../server/ms/auth");
+  const dir = await mkdtemp("/tmp/deck-");
+  await writeFile(`${dir}/wide.png`, wide);
+  const xml = await asUser(userOf("deck@local"), async () => {
+    const p = await createProject({ path: dir });
+    return pptxOf("template: photo\n\n# T", { id: "photo", name: "P", elements: [{ type: "image", src: `project:${p.id}/wide.png`, x: 0, y: 0, w: 4, h: 4 }] });
+  });
+  const cut = xml.match(/<a:srcRect ([^>]*)\/>/)![1];
+  expect(cut).toContain('l="25000"');
+  expect(cut).toContain('r="25000"');
+});
+
+test("A bullet with a bold word keeps its bullet: one paragraph setting per paragraph", async () => {
+  const xml = await pptxOf("template: body\n\n# T\n\n- Day: **weekday** comparison\n- Next", { id: "body", name: "B", elements: [{ type: "text", slot: "body", x: 1, y: 1, w: 8, h: 3, style: { size: 14 } }] });
+  const paragraphs = xml.match(/<a:p>[\s\S]*?<\/a:p>/g)!.filter((p) => p.includes("<a:t>"));
+  expect(paragraphs.length).toBe(2);
+  for (const p of paragraphs) (expect(p.match(/<a:pPr/g)?.length).toBe(1), expect(p).toContain("buChar"));
 });

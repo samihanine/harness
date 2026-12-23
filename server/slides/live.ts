@@ -10,8 +10,10 @@ import { filtersOf, parseLink, pbiFilters, reportUrl } from "@shared/links";
 import type { Box } from "@shared/slides";
 import { row, rows } from "../db";
 import { viewState } from "../capture/browser";
+import { pbi } from "../ms/api";
 import { accessToken } from "../ms/auth";
 import { resolveReport } from "../pbi/resolve";
+import { onPage } from "./places";
 import { visualPlacesOf } from "./zones";
 
 /** Microsoft advises 25 add-ins at most in a presentation; past a few on one view, the picture reads better. */
@@ -31,12 +33,34 @@ const tenant = async () => {
   }
 };
 
+/** The `config` parameter of an embed address when it is one (base64 JSON: the cluster the report is on). */
+const configOf = (url?: string) => {
+  try {
+    const config = new URL(url!).searchParams.get("config");
+    return config && JSON.parse(Buffer.from(config, "base64").toString()).clusterUrl ? config : undefined;
+  } catch {
+    return undefined;
+  }
+};
+/**
+ * The add-in reads `config` in the embed address and fails without it ("Unexpected token … is not valid JSON"). From the
+ * report itself, else (a report the API cannot read) from any report of the user: the cluster is the organization's.
+ */
+async function embedConfig(embedUrl?: string) {
+  const own = configOf(embedUrl);
+  if (own) return own;
+  const { value } = await pbi<{ value?: { embedUrl?: string }[] }>("/reports").catch(() => ({ value: [] }));
+  return value?.map((r) => configOf(r.embedUrl)).find(Boolean);
+}
+
 /** The add-ins of a slide's view: its page, or the visuals inside `region`. Empty: only a picture is possible. */
 export async function liveViews(url: string, region?: Box): Promise<LiveView[]> {
   const link = parseLink(url);
   const id = link?.report ?? link?.bare;
   if (!link || !id) return [];
   const ref = await resolveReport({ id, groupId: link.groupId, appId: link.appId });
+  const config = await embedConfig(ref.embedUrl);
+  if (!config) return [];
   const known = row<{ id: number; name: string; pbi_dataset_id: string | null }>("SELECT id, name, pbi_dataset_id FROM report WHERE pbi_id = ? ORDER BY kind = 'pbix' DESC, id LIMIT 1", ref.id);
   const pages = known ? rows<{ id: number; name: string; display_name: string; width: number; height: number }>("SELECT id, name, display_name, width, height FROM page WHERE report_id = ? ORDER BY position", known.id) : [];
   const wanted = link.page && decodeURIComponent(link.page);
@@ -51,7 +75,7 @@ export async function liveViews(url: string, region?: Box): Promise<LiveView[]> 
       reportUrl: `${reportUrl(ref)}${pageName ? `/${encodeURIComponent(pageName)}` : ""}${query ? `?${query}` : ""}`,
       reportName: known?.name ?? "Power BI",
       reportState: "CONNECTED",
-      embedUrl: `/reportEmbed?${new URLSearchParams({ reportId: ref.id, ...(ref.appId ? { appId: ref.appId } : ref.groupId ? { groupId: ref.groupId } : {}), ...(ctid && { ctid }) })}`,
+      embedUrl: `/reportEmbed?${new URLSearchParams({ reportId: ref.id, ...(ref.appId ? { appId: ref.appId } : ref.groupId ? { groupId: ref.groupId } : {}), config, ...(ctid && { ctid }), disableSensitivityBanner: "true" })}`,
       ...(known?.pbi_dataset_id && { datasetId: known.pbi_dataset_id }),
       ...(pageName && { pageName }),
       ...(page && { pageDisplayName: page.display_name }),
@@ -75,9 +99,9 @@ export async function liveViews(url: string, region?: Box): Promise<LiveView[]> 
     const v = visuals.find((x) => x.name === link.visual);
     return v ? [{ at: { x: 0, y: 0, w: 1, h: 1 }, properties: properties(v) }] : [];
   }
-  const places = visuals.some((v) => v.group_name) ? await visualPlacesOf(url, page.name) : {};
+  const places = await visualPlacesOf(url, page.name);
   const inside = visuals.filter((v) => !STILL.has(v.type)).flatMap((v) => {
-    const at = places[v.name] ?? v;
+    const at = places[v.name] ?? onPage(v, visuals);
     const box = { x: at.x / page.width, y: at.y / page.height, w: v.width / page.width, h: v.height / page.height };
     // Entirely in the part shown (a hair over its edge is fine): a visual cut by the edge stays a picture.
     const seen = Math.max(0, Math.min(box.x + box.w, region.x + region.w) - Math.max(box.x, region.x)) * Math.max(0, Math.min(box.y + box.h, region.y + region.h) - Math.max(box.y, region.y));

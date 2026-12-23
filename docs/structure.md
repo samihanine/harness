@@ -32,7 +32,8 @@ server/                 the Bun server (API, AI, Microsoft, SharePoint)
                         tables put back)
   capture/browser.ts    headless browser: report pictures, embedded structures, PDF pages
   slides/render.ts      presentations: pictures, PDF and native PowerPoint of templates × markdown;
-                        live.ts (Power BI's add-in in the PowerPoint)
+                        live.ts (Power BI's add-in in the PowerPoint),
+                        places.ts (where a page's visuals are really drawn, groups included)
   pptx/                 reading an attached .pptx (ooxml.ts) and its pictures through OneDrive (render.ts)
   teams/                the Teams assistant: Graph chat calls (api.ts), the watching loop and the linked chats (bot.ts), the files people
                         send (attachments.ts), live labels (progress.ts)
