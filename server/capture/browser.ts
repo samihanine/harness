@@ -59,7 +59,7 @@ const script = async (path: string) => {
  */
 type Embedded = { page: Page; ref: Ref; usedAt: number; tokenAt: number; size: string; state?: string; dirty?: boolean; lock: Promise<unknown> };
 const reports = new Map<string, Promise<Embedded>>();
-const MAX_OPEN = 3;
+const MAX_OPEN = 5;
 
 const embedUrl = (ref: Ref) => `https://app.powerbi.com/reportEmbed?reportId=${ref.id}${ref.appId ? `&appId=${ref.appId}` : ref.groupId ? `&groupId=${ref.groupId}` : ""}`;
 
@@ -100,6 +100,58 @@ const settle = (e: Embedded, min = 1_000, max = 4_000) =>
     { min, max },
   );
 
+/** Loads the report in the page, until its first page has drawn. */
+async function load(page: Page, ref: Ref) {
+  const token = await accessToken("powerbi");
+  await page.evaluate(
+    ({ id, url, token }) =>
+      new Promise<void>((resolve, reject) => {
+        const pbi = (window as any)["powerbi-client"];
+        const service = (window as any).powerbi;
+        // Loaded again in the same page: the browser, the scripts and the sign-in are kept.
+          service.reset(document.getElementById("r"));
+          const report = service.embed(document.getElementById("r"), {
+          type: "report",
+          id,
+          embedUrl: url,
+          accessToken: token,
+          tokenType: pbi.models.TokenType.Aad,
+          permissions: pbi.models.Permissions.Read,
+          viewMode: pbi.models.ViewMode.View,
+          settings: { visualRenderedEvents: true, panes: { filters: { visible: false }, pageNavigation: { visible: false } }, background: pbi.models.BackgroundType.Default, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.FitToPage } },
+        });
+        const w = window as any;
+        w.report = report;
+        // Which visuals have drawn, and the errors of those that cannot: a picture never waits for them all.
+        w.drawn = new Set<string>();
+        w.visualErrors = [] as string[];
+        report.on("visualRendered", (e: any) => e.detail?.name && w.drawn.add(e.detail.name));
+        let finished = false;
+        const done = (err?: Error) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          err ? reject(err) : resolve();
+        };
+        const timer = setTimeout(() => done(new Error("The report did not load in 60 s")), 60_000);
+        // Ready when the first page has drawn; once loaded, a visual that never finishes (a slow query) stops the wait after 20 s.
+        report.on("rendered", () => done());
+        report.on("loaded", async () => {
+          setTimeout(() => done(), 20_000);
+          // The report as published (its default slicers): the clean view a slide's picture comes back to.
+          w.initial = (await report.bookmarksManager.capture().catch(() => undefined))?.state;
+        });
+        // A visual that cannot draw (a wrong field, no data) does not stop the report: only a failed load does.
+        report.on("error", (e: any) => {
+          const text = `${e.detail?.message ?? ""} ${e.detail?.detailedMessage ?? ""}`.trim();
+          if (/visual|query/i.test(text) && !/LoadReport/i.test(text)) return void w.visualErrors.push(text.slice(0, 300));
+          done(new Error(e.detail?.detailedMessage ?? e.detail?.message ?? "Could not load the report"));
+        });
+      }),
+    { id: ref.id, url: embedUrl(ref), token },
+  );
+}
+
 /**
  * The report embedded in a page of the headless browser (kept open for the next pictures and reads). Asked at
  * another size, the same embed is resized: the report is never loaded twice (that reload made every other picture
@@ -127,52 +179,7 @@ async function embedded(ref: Ref, width?: number, height?: number): Promise<Embe
     await page.addScriptTag({ content: await script("powerbi-client/dist/powerbi.min.js") });
     // The authoring SDK reads the fields of each visual (also in view mode): the structure of view-only reports.
     await page.addScriptTag({ content: await script("powerbi-report-authoring/dist/powerbi-report-authoring.min.js") }).catch(() => undefined);
-    const token = await accessToken("powerbi");
-    await page.evaluate(
-      ({ id, url, token }) =>
-        new Promise<void>((resolve, reject) => {
-          const pbi = (window as any)["powerbi-client"];
-          const service = (window as any).powerbi;
-          const report = service.embed(document.getElementById("r"), {
-            type: "report",
-            id,
-            embedUrl: url,
-            accessToken: token,
-            tokenType: pbi.models.TokenType.Aad,
-            permissions: pbi.models.Permissions.Read,
-            viewMode: pbi.models.ViewMode.View,
-            settings: { visualRenderedEvents: true, panes: { filters: { visible: false }, pageNavigation: { visible: false } }, background: pbi.models.BackgroundType.Default, layoutType: pbi.models.LayoutType.Custom, customLayout: { displayOption: pbi.models.DisplayOption.FitToPage } },
-          });
-          const w = window as any;
-          w.report = report;
-          // Which visuals have drawn, and the errors of those that cannot: a picture never waits for them all.
-          w.drawn = new Set<string>();
-          w.visualErrors = [] as string[];
-          report.on("visualRendered", (e: any) => e.detail?.name && w.drawn.add(e.detail.name));
-          let finished = false;
-          const done = (err?: Error) => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(timer);
-            err ? reject(err) : resolve();
-          };
-          const timer = setTimeout(() => done(new Error("The report did not load in 60 s")), 60_000);
-          // Ready when the first page has drawn; once loaded, a visual that never finishes (a slow query) stops the wait after 20 s.
-          report.on("rendered", () => done());
-          report.on("loaded", async () => {
-            setTimeout(() => done(), 20_000);
-            // The report as published (its default slicers): the clean view a slide's picture comes back to.
-            w.initial = (await report.bookmarksManager.capture().catch(() => undefined))?.state;
-          });
-          // A visual that cannot draw (a wrong field, no data) does not stop the report: only a failed load does.
-          report.on("error", (e: any) => {
-            const text = `${e.detail?.message ?? ""} ${e.detail?.detailedMessage ?? ""}`.trim();
-            if (/visual|query/i.test(text) && !/LoadReport/i.test(text)) return void w.visualErrors.push(text.slice(0, 300));
-            done(new Error(e.detail?.detailedMessage ?? e.detail?.message ?? "Could not load the report"));
-          });
-        }),
-      { id: ref.id, url: embedUrl(ref), token },
-    );
+    await load(page, ref);
     return { page, ref, usedAt: Date.now(), tokenAt: Date.now(), size, lock: Promise.resolve() } satisfies Embedded;
   })();
   reports.set(key, made);
@@ -220,6 +227,25 @@ export async function forgetReport(id: string) {
   reports.delete(id);
   const e = await open?.catch(() => undefined);
   await e?.page.close().catch(() => undefined);
+}
+
+/**
+ * The report was replaced in Power BI (the same id): loaded again in its open page, ahead of the next picture, which
+ * waits only for the rest of that load. Not open yet: opened.
+ */
+export function reloadReport(ref: Ref) {
+  const open = reports.get(ref.id);
+  if (!open) return warmReport(ref);
+  void (async () => {
+    const e = await open.catch(() => undefined);
+    if (!e || e.page.isClosed()) return warmReport(ref);
+    await locked(e, async () => {
+      e.state = undefined;
+      e.dirty = false;
+      await load(e.page, ref);
+      e.usedAt = e.tokenAt = Date.now();
+    });
+  })().catch(() => forgetReport(ref.id));
 }
 
 /** Opens a report in the headless browser ahead of time: the first picture then takes about a second. */
@@ -363,6 +389,16 @@ export async function captureReport(ref: Ref, o: CaptureOptions = {}): Promise<{
     },
     { width, height },
   );
+}
+
+/** The state (a bookmark) of a page with filters, to open it so elsewhere. */
+export async function viewState(ref: Ref, o: { page?: string; filters?: unknown[] }) {
+  return withReport(ref, async (e) => {
+    await showView(e, { page: o.page, restore: e.dirty, filters: o.filters });
+    e.dirty = !!o.filters?.length;
+    e.state = undefined;
+    return (await e.page.evaluate(async () => (await (window as any).report.bookmarksManager.capture()).state)) as string;
+  });
 }
 
 /** The frame where a page is drawn whole and sharp: its own proportions, about 1600 px wide (pictured at 2×). */

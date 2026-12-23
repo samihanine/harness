@@ -189,8 +189,9 @@ export async function importPbix(file: Uint8Array, name: string, o: { theme?: bo
   const r = await request("powerbi", `/imports?datasetDisplayName=${encodeURIComponent(`${name}.pbix`)}&nameConflict=CreateOrOverwrite&skipReport=false`, { method: "POST", body: form });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(`Power BI refused the file (${r.status}): ${body?.error?.message ?? body?.error?.code ?? JSON.stringify(body).slice(0, 300)}`);
-  for (let i = 0; i < 120; i++) {
-    await new Promise((res) => setTimeout(res, i < 10 ? 1000 : 2000));
+  for (let i = 0; i < 130; i++) {
+    // A report without data is often imported within two seconds.
+    await new Promise((res) => setTimeout(res, i < 8 ? 400 : i < 16 ? 1000 : 2000));
     const state = await pbi(`/imports/${body.id}`);
     if (state.importState === "Failed") throw new Error(`Power BI could not import the file: ${state.error?.details ?? state.error?.code ?? "import failed"}. A report live-connected to a model needs the Build permission on it.`);
     if (state.importState === "Succeeded") {
@@ -257,40 +258,56 @@ const connectionsOf = async (zip: JSZip) => {
 
 /** The service's id of each model (by its dataset id) once known: a model's id never changes, it is asked once. */
 const serviceModelIds = new Map<string, number>();
+type Live = { ConnectionType?: string; ConnectionString?: string; PbiServiceModelId?: number | null; PbiModelDatabaseName?: string };
+
+/** The model's id as the service's own export of the copy carries it. */
+const idOfExport = async (copy: Ref) => (await connectionsOf(await JSZip.loadAsync(await exportedPbix(copy))))?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive")?.PbiServiceModelId;
+
+/**
+ * The model's id as the service gives it to its own viewer (the report's exploration names its models): known as soon
+ * as the report is imported, also when the export is refused or comes without it. Not a documented API: one source among others.
+ */
+async function idOfExploration(copy: Ref, datasetId: string) {
+  const { embedUrl } = await pbi<{ embedUrl?: string }>(`${scope(copy.groupId)}/reports/${copy.id}`);
+  const config = embedUrl && new URL(embedUrl).searchParams.get("config");
+  const cluster = config ? (JSON.parse(Buffer.from(config, "base64").toString("utf8")) as { clusterUrl?: string }).clusterUrl : undefined;
+  // The user's token goes to Power BI only.
+  if (!cluster || !/^https:\/\/[\w.-]+\.analysis\.windows\.net\/?$/i.test(cluster)) return undefined;
+  const r = await request("powerbi", `${cluster.replace(/\/$/, "")}/explore/reports/${copy.id}/modelsAndExploration?preferReadOnlySession=true`, { signal: AbortSignal.timeout(20_000) });
+  if (!r.ok) return undefined;
+  const { models } = (await r.json()) as { models?: { id?: number; dbName?: string }[] };
+  return (models?.find((m) => m.dbName?.toLowerCase() === datasetId.toLowerCase()) ?? (models?.length === 1 ? models[0] : undefined))?.id;
+}
 
 /**
  * A report made from scratch (blankPbix) is live-connected to its model without the service's id for that model, which
- * Power BI Desktop requires ("Invalid connection properties", the file cannot be opened). The service knows it: the
- * copy imported in My workspace, exported again, carries it, and is put in the connection (everything else is kept).
- * Files that already have it (a dropped .pbix) or hold their own model are returned unchanged; so is the file when the
- * service cannot give the id.
+ * Power BI Desktop requires in that form of connection ("Invalid connection properties": the file cannot be opened). The
+ * id comes from the service (the export of the copy imported in My workspace, else its viewer) and is put in the
+ * connection. When the service gives none, the connection takes the form Power BI projects have, which needs no id: the
+ * model by its workspace and name (`model`). A file with its own model, or whose connection is complete, is returned
+ * unchanged. Never a file Desktop refuses: without anything of this, it is an error.
  */
-export async function withServiceModelId(data: Uint8Array, copy: Ref, waits = [0, 3_000, 8_000, 15_000]): Promise<Uint8Array> {
+export async function withServiceModelId(data: Uint8Array, copy: Ref, model?: { name: string; workspace?: string }, waits = [0, 2_000, 6_000]): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(data);
   if (zip.file("DataModel")) return data;
   const connections = await connectionsOf(zip);
-  const live = connections?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive");
+  const live = connections?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive") as Live | undefined;
   if (!connections || !live || typeof live.PbiServiceModelId === "number") return data;
-  const known = serviceModelIds.get(String((live as { PbiModelDatabaseName?: string }).PbiModelDatabaseName));
-  if (known !== undefined) {
-    live.PbiServiceModelId = known;
-    zip.file("Connections", JSON.stringify(connections));
-    return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
-  }
+  const key = String(live.PbiModelDatabaseName);
   // A report just imported is not always exportable at once (or exported without the id yet): asked a few times.
-  let id: number | null | undefined;
   for (const wait of waits) {
+    if (serviceModelIds.has(key)) break;
     if (wait) await new Promise((r) => setTimeout(r, wait));
-    try {
-      id = (await connectionsOf(await JSZip.loadAsync(await exportedPbix(copy))))?.Connections?.find((c) => c.ConnectionType === "pbiServiceLive")?.PbiServiceModelId;
-    } catch {
-      id = undefined;
-    }
-    if (typeof id === "number") break;
+    const id = (await idOfExport(copy).catch(() => undefined)) ?? (await idOfExploration(copy, key).catch(() => undefined));
+    if (typeof id === "number") serviceModelIds.set(key, id);
   }
-  if (typeof id !== "number") return data;
-  serviceModelIds.set(String((live as { PbiModelDatabaseName?: string }).PbiModelDatabaseName), id);
-  live.PbiServiceModelId = id;
+  const id = serviceModelIds.get(key);
+  if (id !== undefined) live.PbiServiceModelId = id;
+  else if (model) {
+    live.ConnectionType = "pbiServiceXmlaStyleLive";
+    live.ConnectionString = `Data Source="powerbi://api.powerbi.com/v1.0/myorg/${model.workspace ?? "me"}";Initial Catalog="${model.name.replace(/"/g, '""')}";Integrated Security=ClaimsToken`;
+    live.PbiServiceModelId = null;
+  } else throw new Error("Power BI did not give the model's id, without which Power BI Desktop cannot open the file: try again in a minute.");
   zip.file("Connections", JSON.stringify(connections));
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }

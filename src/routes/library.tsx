@@ -24,7 +24,7 @@ const TABS: { id: TabId; label: string; icon: React.ReactNode; hint: string }[] 
   { id: "report", label: "Reports", icon: <BarChart3Icon />, hint: "Power BI reports added by their link: opened in a project as a report view, or taken as inspiration. Its definition is read when the access allows it, else it is embed only." },
   { id: "resource", label: "Documents", icon: <FileTextIcon />, hint: "SharePoint / OneDrive documents by their link (a folder's link adds its files) and Confluence pages, read as markdown. The assistant finds them by their name and description: write a good description." },
   { id: "layout", label: "Layouts", icon: <LayoutTemplateIcon />, hint: "Slide layouts: the company's (built in) and everyone's public ones, reusable in every presentation." },
-  { id: "messenger", label: "Teams assistants", icon: <BotIcon />, hint: "Your Teams assistants (set up in Settings › Teams)." },
+  { id: "messenger", label: "Teams assistants", icon: <BotIcon />, hint: "Your Teams assistants (set up in their project's settings)." },
   { id: "conversation", label: "Conversations", icon: <MessagesSquareIcon />, hint: "Your conversations." },
   { id: "tables", label: "All tables", icon: <TableIcon />, hint: "Every table the assistant reads and writes." },
 ];
@@ -33,7 +33,7 @@ const COLUMNS: Partial<Record<TabId, string[]>> = {
   report: ["id", "name", "description", "detail", "dataset_id", "public", "format", "refreshed_at"],
   resource: ["id", "name", "description", "type", "characters", "public", "error", "modified_at", "last_refresh"],
   layout: ["id", "key", "name", "description", "look", "favorite", "builtin", "public"],
-  messenger: ["id", "name", "description", "enabled", "mode", "audience", "max_per_hour", "can_dax", "can_gif", "can_excel", "can_powerpoint", "can_powerbi"],
+  messenger: ["id", "name", "description", "enabled", "mode", "audience", "max_per_hour", "can_dax", "can_gif", "can_excel", "can_powerpoint", "can_powerbi", "can_files"],
   conversation: ["id", "title", "project_id", "rating", "comment", "updated_at"],
 };
 

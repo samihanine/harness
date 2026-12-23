@@ -54,7 +54,7 @@ export async function updateRow(name: string, id: string, values: Record<string,
 export async function insertRow(name: string, values: Record<string, unknown>) {
   const t = tableOf(name);
   const cols = Object.keys(values).map((c) => columnOf(t, c));
-  const r = await runSql([cols.length ? `INSERT INTO ${q(name)} (${cols.join(", ")}) VALUES (${Object.values(values).map(lit).join(", ")})` : `INSERT INTO ${q(name)} DEFAULT VALUES`], { userId: currentUserId(), writable: [{ owned: true }, { created: true, kinds: ["layout", "messenger"] }] }).catch(refused);
+  const r = await runSql([cols.length ? `INSERT INTO ${q(name)} (${cols.join(", ")}) VALUES (${Object.values(values).map(lit).join(", ")})` : `INSERT INTO ${q(name)} DEFAULT VALUES`], { userId: currentUserId(), writable: [{ owned: true }, { created: true, kinds: ["layout"] }] }).catch(refused);
   const id = r.changes.find((c) => c.table === name)?.after?.id;
   return { ok: true, id, text: resultText(r) };
 }

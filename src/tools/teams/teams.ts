@@ -7,7 +7,7 @@ import { messageText, teamsApi } from "@server/teams/api";
 import { kindOf, readFile, type ReadOutput } from "@server/teams/attachments";
 import { EXPRESSIONS, gifKey, OUTFIT_NAMES, OUTFITS } from "@server/teams/moods";
 import { kindOf as documentKind } from "@shared/files";
-import { cleanPath } from "@server/projects";
+import { inProject } from "@server/projects";
 import { reportPicture, which } from "../powerbi/screenshot";
 import { viewFilter } from "../powerbi/view-filter";
 import { base64, tool, type ToolContext } from "../tool";
@@ -81,7 +81,7 @@ export const sendReportPicture = tool({
   async run(a, ctx) {
     const { r, shot } = await reportPicture(ctx, a);
     // A visual answered as a picture comes with the report's file (the .pbix of the report built for it).
-    if (a.report && r.kind === "pbix" && documentKind(cleanPath(a.report), true) === "builder") ctx.effect("attachment", { projectId: ctx.project.id, path: cleanPath(a.report) });
+    if (a.report && r.kind === "pbix" && documentKind(inProject(ctx.project, a.report), true) === "builder") ctx.effect("attachment", { projectId: ctx.project.id, path: inProject(ctx.project, a.report) });
     ctx.effect("image", { name: `${shot.page.displayName.replace(/[\\/:*?"<>|]/g, "_")}.png`, mediaType: "image/png", data: base64(shot.png) });
     return { text: `The picture of page "${shot.page.displayName}" is sent with your answer. Visuals: ${shot.visuals.map((v) => `${v.type} "${v.title ?? ""}"`).join(", ")}.${shot.notDrawn.length ? ` NOT DRAWN: ${shot.notDrawn.map((v) => `${v.type} "${v.title ?? ""}"`).join(", ")}: fix them and take it again.` : ""}`, images: [{ mediaType: "image/png", data: base64(shot.png) }] };
   },

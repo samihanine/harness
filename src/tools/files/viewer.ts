@@ -3,7 +3,7 @@ import { z } from "zod";
 import { existsSync } from "node:fs";
 import { kindOf } from "@shared/files";
 import { closeTab, emptyViewer, openTab, type Viewer } from "@shared/tabs";
-import { cleanPath, resolvePath } from "@server/projects";
+import { inProject, resolvePath } from "@server/projects";
 import { tool, type ToolContext } from "../tool";
 
 /** The tabs as they are now: those sent with the message, then what the assistant did since. */
@@ -13,7 +13,7 @@ export const viewerText = (v: Viewer) => (v.tabs.length ? v.tabs.map((t) => `- $
 
 /** Opens a file of the project next to the chat. */
 export function showFile(ctx: ToolContext, raw: string, sheet?: string) {
-  const path = cleanPath(raw);
+  const path = inProject(ctx.project, raw);
   if (!path || !existsSync(resolvePath(ctx.project, path))) throw new Error(`No file ${raw}.`);
   if (kindOf(path) === "folder") throw new Error(`${path} is a folder: a tab shows a file (or a .Report folder).`);
   ctx.conversation.scratch.viewer = openTab(viewerOf(ctx), { path, ...(sheet ? { sheet } : {}) });
@@ -37,7 +37,7 @@ export const closeTabsTool = tool({
   args: z.object({ paths: z.array(z.string()).optional(), all: z.boolean().optional() }),
   async run(a, ctx) {
     let v = viewerOf(ctx);
-    const paths = a.all ? v.tabs.map((t) => t.path) : (a.paths ?? []).map(cleanPath);
+    const paths = a.all ? v.tabs.map((t) => t.path) : (a.paths ?? []).map((p) => inProject(ctx.project, p));
     for (const p of paths) v = closeTab(v, p);
     ctx.conversation.scratch.viewer = v;
     ctx.effect("close_tabs", paths);

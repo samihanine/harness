@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { currentUserId, row, run } from "../db";
 import { pbi } from "../ms/api";
-import { forgetReport } from "../capture/browser";
+import { reloadReport } from "../capture/browser";
 import { anyReportDefinition, decode, partText, type Part } from "../pbi/definitions";
 import { blankPbix, folderPbix, importPbix, pbixParts, withServiceModelId } from "../pbi/pbix";
 import { isLegacy, legacyToPbir } from "../pbi/legacy";
@@ -58,10 +58,12 @@ export function modelOfPbir(text: string | undefined): { pbiId?: string; path?: 
   return id ? { pbiId: String(id).toLowerCase() } : {};
 }
 
+/** A workspace as connections name it (its id when its name cannot be read; none: My workspace). */
+const workspaceName = async (id: string | null | undefined) => (id ? (((await pbi(`/groups?$filter=id eq '${id}'`).catch(() => undefined))?.value?.[0]?.name as string | undefined) ?? id) : undefined);
+
 /** definition.pbir live-connected to a model of the service (the form Power BI Desktop writes). */
 export async function pbirOf(d: Pick<DatasetRow, "pbi_id" | "name" | "workspace_id">) {
-  const workspace = d.workspace_id ? ((await pbi(`/groups?$filter=id eq '${d.workspace_id}'`).catch(() => undefined))?.value?.[0]?.name as string | undefined) : undefined;
-  const source = `powerbi://api.powerbi.com/v1.0/myorg/${workspace ?? (d.workspace_id ? d.workspace_id : "me")}`;
+  const source = `powerbi://api.powerbi.com/v1.0/myorg/${(await workspaceName(d.workspace_id)) ?? "me"}`;
   return JSON.stringify(
     {
       $schema: "https://developer.microsoft.com/json-schemas/fabric/item/report/definitionProperties/2.0.0/schema.json",
@@ -126,7 +128,8 @@ export function previewReport(reportId: number, files: FileContent[], status?: (
     const copy = await importPbix(await folderPbix(parts, d.pbi_id), importName(r.name, r.id), { theme: false });
     run("UPDATE report SET pbi_id = ?, workspace_id = NULL, pbi_dataset_id = ?, pbi_dataset_workspace_id = ?, refreshed_at = CURRENT_TIMESTAMP WHERE id = ?", copy.id, copy.datasetId ?? d.pbi_id, copy.datasetGroupId ?? null, reportId);
     imported.set(reportId, hash);
-    await forgetReport(copy.id);
+    // Drawn again on the server while the answer goes on: the assistant's next picture finds it ready.
+    reloadReport({ id: copy.id });
     return { imported: true };
   });
   job.then(() => previewErrors.delete(reportId), (e) => previewErrors.set(reportId, e instanceof Error ? e.message : String(e)));
@@ -141,7 +144,7 @@ export async function folderReportPbix(reportId: number, files: FileContent[]): 
   await previewReport(reportId, files);
   const r = folderReport(reportId)!;
   const d = await reportDataset(r, files);
-  return withServiceModelId(await folderPbix(partsOf(files), d.pbi_id), { id: r.pbi_id! });
+  return withServiceModelId(await folderPbix(partsOf(files), d.pbi_id), { id: r.pbi_id! }, { name: d.name, workspace: await workspaceName(d.workspace_id) });
 }
 
 /**

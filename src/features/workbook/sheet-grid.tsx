@@ -1,32 +1,44 @@
 /** A workbook's sheet as the server reads it from the file (an .xlsx of the project). */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2Icon } from "lucide-react";
 import { ErrorBox } from "@/components/common";
+import { Pager } from "@/components/pager";
 import { errorText, get } from "@/lib/api";
 import { at } from "@/lib/projects";
 import { cn } from "@/lib/utils";
 
 type Cell = { v: string; s?: Record<string, string | number>; span?: [number, number] } | null;
-export type View = { name: string; sheets: { name: string; hidden: boolean; color?: string }[]; rows: { n: number; height?: number; cells: Cell[] }[]; columns: { name: string; width: number }[]; frozen?: { rows: number; columns: number }; more: { rows: number; columns: number } };
+export type View = { name: string; sheets: { name: string; hidden: boolean; color?: string }[]; rows: { n: number; height?: number; cells: Cell[] }[]; columns: { name: string; width: number }[]; frozen?: { rows: number; columns: number }; at: { row: number; column: number }; total: { rows: number; columns: number } };
+/** Rows and columns the server gives at once (SHEET_PAGE). */
+const PAGE = { rows: 300, columns: 40 };
+const letters = (n: number): string => (n > 26 ? letters(Math.floor((n - 1) / 26)) : "") + String.fromCharCode(65 + ((n - 1) % 26));
 
-/** A sheet's first rows and columns, as the server reads them from the file (values as formatted). */
+/** A sheet page by page, as the server reads them from the file (values as formatted). */
 export function SheetGrid({ project, path, sheet, version, onView }: { project: number; path: string; sheet?: string; version?: string; onView: (v: View) => void }) {
   const [view, setView] = useState<View>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
+  // The page asked for, of this sheet (another one starts at its first).
+  const [asked, setAsked] = useState<{ sheet?: string; row?: number; column?: number }>({});
+  const page = asked.sheet === sheet ? asked : {};
+  const scroller = useRef<HTMLDivElement>(null);
+  const turn = (to: { row?: number; column?: number }) => (setAsked({ sheet, row: page.row, column: page.column, ...to }), scroller.current?.scrollTo("row" in to ? { top: 0 } : { left: 0 }));
   useEffect(() => {
+    let gone = false;
     setLoading(true);
-    get<View>(at(project, "sheet", path, { sheet }))
+    get<View>(at(project, "sheet", path, { sheet, row: page.row, column: page.column }))
       // A sheet that is gone (renamed, removed): the first one.
       .catch((e) => (sheet ? get<View>(at(project, "sheet", path)) : Promise.reject(e)))
-      .then((v) => (setView(v), setError(undefined), onView(v)), (e) => setError(errorText(e)))
-      .finally(() => setLoading(false));
-  }, [project, path, sheet, version]); // eslint-disable-line react-hooks/exhaustive-deps
+      .then((v) => !gone && (setView(v), setError(undefined), onView(v)), (e) => !gone && setError(errorText(e)))
+      .finally(() => !gone && setLoading(false));
+    return () => void (gone = true);
+  }, [project, path, sheet, version, page.row, page.column]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <div className="p-5"><ErrorBox>{error}</ErrorBox></div>;
   if (!view) return <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2Icon className="size-5 animate-spin" /></div>;
   const frozenRows = view.frozen?.rows ?? 0;
   return (
-    <div className={cn("relative min-h-0 flex-1 overflow-auto bg-white text-[12.5px] text-black dark:bg-neutral-50", loading && "opacity-70")}>
+    <>
+    <div ref={scroller} className={cn("relative min-h-0 flex-1 overflow-auto bg-white text-[12.5px] text-black dark:bg-neutral-50", loading && "opacity-70")}>
       <table className="border-separate border-spacing-0" style={{ tableLayout: "fixed" }}>
         <colgroup>
           <col style={{ width: 44 }} />
@@ -53,12 +65,13 @@ export function SheetGrid({ project, path, sheet, version, onView }: { project: 
           ))}
         </tbody>
       </table>
-      {(view.more.rows > 0 || view.more.columns > 0) && (
-        <div className="sticky left-0 px-3 py-2 text-[12px] text-neutral-500">
-          The first rows and columns only: {view.more.rows ? `${view.more.rows.toLocaleString()} more rows` : ""}{view.more.rows && view.more.columns ? ", " : ""}{view.more.columns ? `${view.more.columns} more columns` : ""} in the file.
-        </div>
-      )}
     </div>
+    {(view.total.rows > PAGE.rows || view.total.columns > PAGE.columns) && (
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 border-t px-2 py-0.5">
+        <Pager what="rows" at={view.at.row} size={PAGE.rows} total={view.total.rows} onChange={(row) => turn({ row })} />
+        <Pager what="columns" at={view.at.column} size={PAGE.columns} total={view.total.columns} onChange={(column) => turn({ column })} label={letters} />
+      </div>
+    )}
+    </>
   );
 }
-

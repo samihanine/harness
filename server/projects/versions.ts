@@ -9,7 +9,7 @@ import { mkdir, readFile, rm, stat, writeFile, readdir } from "node:fs/promises"
 import { dirname, join } from "node:path";
 import { DATA_DIR } from "../settings";
 import { row, rows, run } from "../db";
-import { cleanPath, resolvePath, tree, type ProjectRow } from "./index";
+import { inProject, cleanPath, resolvePath, tree, type ProjectRow } from "./index";
 
 const DIR = join(DATA_DIR, "versions");
 const KEEP_DAYS = 60;
@@ -59,7 +59,7 @@ async function snapshot(p: ProjectRow, paths?: string[]): Promise<Snapshot> {
   if (!paths) await folder("");
   else
     for (const raw of paths) {
-      const path = cleanPath(raw);
+      const path = inProject(p, raw);
       const abs = resolvePath(p, path);
       const s = await stat(abs).catch(() => undefined);
       if (s?.isDirectory()) await folder(path);

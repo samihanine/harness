@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ExternalLinkIcon, FileIcon } from "lucide-react";
 import { fileName } from "@shared/files";
+import { Pager } from "@/components/pager";
 import { Empty, ErrorBox, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { formatValue } from "@/features/analysis/format";
@@ -56,20 +57,23 @@ export function MarkdownViewer({ project, path, version }: ViewerProps) {
 }
 
 function CsvTable({ project, path, version }: ViewerProps) {
-  const [data, setData] = useState<{ columns: string[]; rows: unknown[][]; total: number }>();
+  const [data, setData] = useState<{ columns: string[]; rows: unknown[][]; at: number; total: number }>();
+  const [from, setFrom] = useState(1);
   const [error, setError] = useState<string>();
-  useEffect(() => void get<typeof data>(at(project, "table", path)).then((d) => (setData(d), setError(undefined)), (e) => setError(errorText(e))), [project, path, version]);
+  useEffect(() => void get<typeof data>(at(project, "table", path, { at: from - 1 })).then((d) => (setData(d), setError(undefined)), (e) => setError(errorText(e))), [project, path, version, from]);
   if (error) return <div className="p-5"><ErrorBox>{error}</ErrorBox></div>;
   if (!data) return <Loading />;
   const number = data.columns.map((_, i) => data.rows.some((r) => typeof r[i] === "number"));
   return (
-    <div className="min-h-0 flex-1 overflow-auto">
+    <>
+    <div key={data.at} className="min-h-0 flex-1 overflow-auto">
       <table className="border-separate border-spacing-0 text-[12.5px]">
         <thead className="sticky top-0 z-10 bg-card"><tr><th className="border-b px-2" />{data.columns.map((c, i) => <th key={i} className={cn("border-b px-3 py-1.5 text-left font-semibold whitespace-nowrap", number[i] && "text-right")}>{c}</th>)}</tr></thead>
-        <tbody>{data.rows.map((r, n) => <tr key={n} className="hover:bg-muted/40"><td className="border-b border-border/50 px-2 text-right text-[11px] text-muted-foreground tabular-nums">{n + 1}</td>{r.map((c, i) => <td key={i} className={cn("max-w-96 truncate border-b border-border/50 px-3 py-1 whitespace-nowrap", number[i] && "text-right tabular-nums")}>{typeof c === "number" ? formatValue(c) : String(c ?? "")}</td>)}</tr>)}</tbody>
+        <tbody>{data.rows.map((r, n) => <tr key={n} className="hover:bg-muted/40"><td className="border-b border-border/50 px-2 text-right text-[11px] text-muted-foreground tabular-nums">{data.at + n + 1}</td>{r.map((c, i) => <td key={i} className={cn("max-w-96 truncate border-b border-border/50 px-3 py-1 whitespace-nowrap", number[i] && "text-right tabular-nums")}>{typeof c === "number" ? formatValue(c) : String(c ?? "")}</td>)}</tr>)}</tbody>
       </table>
-      {data.total > data.rows.length && <div className="px-4 py-3 text-[12px] text-muted-foreground">The first {data.rows.length.toLocaleString()} of {data.total.toLocaleString()} rows.</div>}
     </div>
+    {data.total > 1000 && <div className="shrink-0 border-t px-2 py-0.5"><Pager what="rows" at={data.at + 1} size={1000} total={data.total} onChange={setFrom} /></div>}
+    </>
   );
 }
 

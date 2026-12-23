@@ -81,6 +81,9 @@ function placesOf(url: string, page: string, since: number) {
   return value.catch(() => (places.get(key) === entry && places.delete(key), {} as Record<string, { x: number; y: number }>));
 }
 
+/** Where the grouped visuals of a page are on it (page pixels), as drawn. */
+export const visualPlacesOf = (url: string, page: string) => placesOf(url, page, 0);
+
 /** The zones of links and pictures, and why those that cannot be read could not (a slide then says it). */
 export async function zonesWithErrors(keys: string[], since = 0): Promise<{ zones: Zones; errors: Record<string, string> }> {
   const zones: Zones = {};

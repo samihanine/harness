@@ -13,6 +13,7 @@ import { hierarchyTree, viewToFile, type ReportView, type TrainerFile } from "@s
 import { parseLink, reportUrl, type ViewFilter } from "@shared/links";
 import { baseName } from "@shared/files";
 import { datasetRef, datasetRow } from "../library/datasets";
+import { isAllowed } from "../library/access";
 import { addReport, reportRef, type ReportRow } from "../library/reports";
 import { currentUserId, row } from "../db";
 import { reportModel } from "../elements/report";
@@ -103,6 +104,7 @@ export async function trainerReport(f: TrainerFile): Promise<ReportRow> {
   if (!id) throw bad("The trainer file's url is not a report's link.");
   const find = () => row<ReportRow>("SELECT * FROM report WHERE pbi_id = ? AND kind = 'library' AND (public = 1 OR owner_id = ?) ORDER BY id LIMIT 1", id, currentUserId());
   const known = find();
+  if (known && !isAllowed("report", known.id)) throw bad(`The report "${known.name}" is not available in this project (Project settings › Library).`);
   if (known) return known;
   await addReport(f.url, { public: false });
   const r = find();

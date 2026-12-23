@@ -12,6 +12,7 @@
  * Every batch is kept in `change`: undo puts it back.
  */
 import { Database } from "bun:sqlite";
+import { allowedSql, excludedNow, type ItemKind } from "../library/access";
 import { DB_FILE, rows as mainRows, sqlite } from "./index";
 
 export type ElementKind = "report" | "dataset" | "layout" | "resource" | "messenger";
@@ -75,7 +76,6 @@ export const TABLES: Record<string, TableAccess> = {
   resource: { visible: "public = 1 OR owner_id = $u", element: { kind: "resource", column: "id" } },
   messenger: { visible: "owner_id = $u", element: { kind: "messenger", column: "id" } },
   messenger_chat: { visible: ownMessenger, element: { kind: "messenger", column: "messenger_id" } },
-  messenger_item: { visible: ownMessenger, element: { kind: "messenger", column: "messenger_id" } },
   visual_role: { visible: "1", readOnly: true },
   format_catalog: { visible: "1", readOnly: true },
 };
@@ -91,7 +91,8 @@ export const columnsOf = (table: string) => {
 
 /* --------------------------------- Each user's connection --------------------------------- */
 
-const connections = new Map<number, { conn: Database; at: number }>();
+/** By user, and by the items kept out of the project the assistant works in. */
+const connections = new Map<string, { conn: Database; at: number }>();
 setInterval(() => {
   for (const [u, c] of connections) if (Date.now() - c.at > 20 * 60_000) (c.conn.close(), connections.delete(u));
 }, 60_000).unref?.();
@@ -99,13 +100,15 @@ setInterval(() => {
 const q = (name: string) => `"${name}"`;
 
 /** The temp schema of a user: views, their write triggers, the change log. */
-function prepare(conn: Database, userId: number) {
+function prepare(conn: Database, userId: number, excluded: string) {
   const ddl: string[] = ["CREATE TEMP TABLE _change (seq INTEGER PRIMARY KEY, tbl TEXT, rid INTEGER, op TEXT, before TEXT)"];
   for (const name of SEALED) ddl.push(`CREATE TEMP VIEW ${q(name)} AS SELECT NULL AS sealed WHERE 0`);
   for (const [name, a] of Object.entries(TABLES)) {
     const cols = columnsOf(name);
     const shown = cols.filter((c) => !a.hidden?.includes(c.name));
-    const where = a.visible.replaceAll("$u", String(userId));
+    // A report, a model or a document kept out: its row, and everything under it.
+    const under = (["dataset", "report", "resource"] as ItemKind[]).map((k) => (name === k ? allowedSql(k, "id", excluded) : name !== "report" && cols.some((c) => c.name === `${k}_id`) ? allowedSql(k, `${k}_id`, excluded) : "")).join("");
+    const where = `(${a.visible.replaceAll("$u", String(userId))})${under}`;
     ddl.push(`CREATE TEMP VIEW ${q(name)} AS SELECT ${shown.map((c) => q(c.name)).join(", ")} FROM main.${q(name)} WHERE ${where}`);
     if (a.readOnly) continue;
     const pk = cols.filter((c) => c.pk).map((c) => c.name);
@@ -125,13 +128,15 @@ function prepare(conn: Database, userId: number) {
 }
 
 function connectionOf(userId: number) {
-  let c = connections.get(userId);
+  const excluded = excludedNow();
+  const key = `${userId}|${excluded}`;
+  let c = connections.get(key);
   if (!c) {
     const conn = new Database(DB_FILE);
     conn.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 8000;");
-    prepare(conn, userId);
+    prepare(conn, userId, excluded);
     c = { conn, at: 0 };
-    connections.set(userId, c);
+    connections.set(key, c);
   }
   c.at = Date.now();
   return c;

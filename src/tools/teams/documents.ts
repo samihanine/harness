@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { capabilityOf } from "@server/teams/documents";
 import { teamsApi } from "@server/teams/api";
-import { cleanPath, freeName, resolvePath } from "@server/projects";
+import { inProject, freeName, resolvePath } from "@server/projects";
 import { createDocument, documentFiles, documentPath } from "@server/projects/documents";
 import { outlineBook, loadBook } from "@server/workbook/engine";
 import { tool } from "../tool";
@@ -44,7 +44,7 @@ export const attachDocument = tool({
   args: z.object({ path: z.string() }),
   changes: true,
   async run(a, ctx) {
-    const path = cleanPath(a.path);
+    const path = inProject(ctx.project, a.path);
     if (!path || !existsSync(resolvePath(ctx.project, path))) throw new Error(`No file ${a.path} in your folder.`);
     const needs = capabilityOf(path);
     if (needs && !((ctx.conversation.scratch.capabilities ?? {}) as Record<string, boolean>)[needs]) throw new Error(`The ${needs} capability is off for this assistant.`);

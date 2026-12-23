@@ -4,7 +4,7 @@ import { reportUrl, withFilters } from "@shared/links";
 import { kindOf } from "@shared/files";
 import type { ReportView } from "@shared/trainer";
 import { row } from "@server/db";
-import { cleanPath } from "@server/projects";
+import { inProject } from "@server/projects";
 import { changeView, readTrainer, splitField, trainerReport } from "@server/trainer/view";
 import { reportOf } from "../db/items";
 import { changing } from "../files/common";
@@ -21,8 +21,8 @@ const viewText = (v: ReportView, reportId: number) => {
   ].join("\n");
 };
 
-const trainer = (path: string) => {
-  const p = cleanPath(path);
+const trainer = (ctx: ToolContext, path: string) => {
+  const p = inProject(ctx.project, path);
   if (kindOf(p) !== "trainer") throw new Error(`${p} is not a -trainer.json file (create_document type trainer makes one from a library report).`);
   return p;
 };
@@ -37,7 +37,7 @@ export const getReportView = tool({
   description: "What a trainer file shows now on the user's screen: the page, its slicers with their selection, the page and report filters. (The report's pages, visuals and fields: SQL on page, visual, visual_field.)",
   args: z.object({ report: z.string().describe("The -trainer.json file.") }),
   async run(a, ctx) {
-    const path = trainer(a.report);
+    const path = trainer(ctx, a.report);
     const f = await readTrainer(ctx.project, path);
     const r = await trainerReport(f);
     return `Report ${r.id} "${r.name}" (model: dataset ${r.dataset_id ?? "?"}).\n${viewText((await onScreen(ctx, path)("report.view")) as ReportView, r.id)}`;
@@ -58,7 +58,7 @@ export const setReportView = tool({
   }),
   changes: true,
   async run(a, ctx) {
-    const path = trainer(a.report);
+    const path = trainer(ctx, a.report);
     const r = await trainerReport(await readTrainer(ctx.project, path));
     const page = a.page ? (row<{ name: string }>("SELECT name FROM page WHERE report_id = ? AND (name = ?2 OR lower(display_name) = lower(?2))".replace("report_id = ?", "report_id = ?1"), r.id, a.page)?.name ?? a.page) : undefined;
     const { value } = await changing(ctx, `Change the view of ${path}`, [path], () => changeView(ctx.project, path, { page, slicers: a.slicers as never, filters: a.filters as never, reset: a.reset }, onScreen(ctx, path), ctx.status));

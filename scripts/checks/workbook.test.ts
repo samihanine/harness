@@ -80,6 +80,25 @@ test("data, formulas, structure and formats in one call", async () => {
   expect(view.rows[0].cells[0]).toMatchObject({ v: "Region", s: { fontWeight: 700, background: "#1F4E78" } });
 });
 
+test("a long sheet is shown by pages, its frozen header on each, merges cut by the page", async () => {
+  const b = new ExcelJS.Workbook();
+  const ws = b.addWorksheet("Long", { views: [{ state: "frozen", ySplit: 1, xSplit: 1 }] });
+  for (let r = 1; r <= 875; r++) ws.addRow(Array.from({ length: 50 }, (_, c) => (r === 1 ? `H${c + 1}` : r * 100 + c + 1)));
+  ws.mergeCells("B300:B302");
+  const first = sheetView(b, "Long");
+  expect(first).toMatchObject({ at: { row: 1, column: 1 }, total: { rows: 875, columns: 50 } });
+  expect(first.rows.length).toBe(300);
+  expect(first.rows[299].cells[1]).toMatchObject({ span: [1, 1] });
+  const second = sheetView(b, "Long", { row: 301 });
+  expect(second.rows.map((r) => r.n).slice(0, 3)).toEqual([1, 301, 302]);
+  expect(second.rows[1].cells[1]).toMatchObject({ v: "30,002", span: [2, 1] });
+  expect(second.rows[2].cells[1]).toBeNull();
+  const last = sheetView(b, "Long", { row: 9999, column: 41 });
+  expect(last.at).toEqual({ row: 601, column: 41 });
+  expect(last.rows.at(-1)!.n).toBe(875);
+  expect(last.columns.map((c) => c.name)).toEqual(["A", "AO", "AP", "AQ", "AR", "AS", "AT", "AU", "AV", "AW", "AX"]);
+});
+
 /** A workbook with a chart, a pivot table, a sparkline and names, written part by part as Excel does. */
 async function richFile(file: string) {
   const b = new ExcelJS.Workbook();

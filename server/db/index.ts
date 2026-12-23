@@ -14,12 +14,13 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { DATA_DIR } from "../settings";
 import * as schema from "./schema";
 import init from "./migrations/0000_init.sql" with { type: "text" };
+import projects from "./migrations/0001_projects.sql" with { type: "text" };
 import catalog from "../pbi/format-catalog.json";
 import { BUTTON_ICONS, ROLES } from "../pbi/visual-spec";
 import { DEFAULT_TEMPLATES } from "@shared/slide-templates";
 import { elementRows, type ElementRow } from "./layouts";
 
-const MIGRATIONS: [string, string][] = [["0000_init", init]];
+const MIGRATIONS: [string, string][] = [["0000_init", init], ["0001_projects", projects]];
 
 export const DB_FILE = process.env.HUB_DB ?? join(DATA_DIR, "assistant-v4.db");
 

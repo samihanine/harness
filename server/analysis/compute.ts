@@ -7,6 +7,7 @@
 import type { Conditional, QueryColumn, QueryData, QueryFilter, QuerySpec } from "@shared/mdx";
 import { dax } from "../pbi/dax";
 import { currentUserId, row } from "../db";
+import { allowedSql } from "../library/access";
 import { datasetRef, type DatasetRow } from "../library/datasets";
 import type { ModelInfo } from "../pbi/model";
 import type { ProjectRow } from "../projects";
@@ -16,7 +17,7 @@ export type { Conditional, QueryColumn, QueryData, QueryFilter, QuerySpec };
 
 /** The semantic model a page names: dataset id, Power BI id or name, among those the user may see. */
 export function modelNamed(name: string): DatasetRow {
-  const visible = "(public = 1 OR owner_id = ?)";
+  const visible = `(public = 1 OR owner_id = ?)${allowedSql("dataset")}`;
   const u = currentUserId();
   const d =
     (/^\d+$/.test(name) ? row<DatasetRow>(`SELECT * FROM dataset WHERE id = ? AND ${visible}`, Number(name), u) : undefined) ??

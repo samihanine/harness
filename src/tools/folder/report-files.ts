@@ -14,7 +14,7 @@ import { folderFiles, previewErrors, previewReport, reportDataset, reportOfFolde
 import type { FileContent } from "@server/folders/store";
 import { safePath } from "@server/folders/store";
 import { buildPage, buildVisual, newName, type VisualSpec } from "@server/pbi/visual-spec";
-import { cleanPath, resolvePath } from "@server/projects";
+import { inProject, resolvePath } from "@server/projects";
 import { changing, visualTypes } from "../files/common";
 import { reportPicture } from "../powerbi/screenshot";
 import { viewFilter } from "../powerbi/view-filter";
@@ -27,7 +27,7 @@ type Folder = FolderReport & { path: string };
 
 /** A report folder of the project (its row: the ids of its preview, its model). */
 export async function folderAt(ctx: ToolContext, given: string): Promise<{ r: Folder; files: FileContent[] }> {
-  const path = reportFolderOf(cleanPath(given))?.folder;
+  const path = reportFolderOf(inProject(ctx.project, given))?.folder;
   if (!path) throw new Error(`${given} is not a .Report folder (list_files shows them; create_document type builder makes one).`);
   const abs = resolvePath(ctx.project, path);
   if (!existsSync(abs)) throw new Error(`No report folder ${path}.`);

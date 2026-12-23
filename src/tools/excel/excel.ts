@@ -5,7 +5,7 @@
  * slicers of the file are kept (server/workbook/keep.ts).
  */
 import { z } from "zod";
-import { cleanPath, resolvePath } from "@server/projects";
+import { inProject, resolvePath } from "@server/projects";
 import { changeBook, findCells, loadBook, outlineBook, readRanges, type Op } from "@server/workbook/engine";
 import { changing } from "../files/common";
 import { tool, type ToolContext } from "../tool";
@@ -13,7 +13,7 @@ import { tool, type ToolContext } from "../tool";
 const file = z.string().describe("The .xlsx's path in the project.");
 /** An Excel file of the project. */
 function bookPath(ctx: ToolContext, path: string) {
-  const p = cleanPath(path);
+  const p = inProject(ctx.project, path);
   if (!/\.(xlsx|xlsm)$/i.test(p)) throw new Error(`${p} is not an .xlsx (an old .xls: convert it with a script or ask the user to save it as .xlsx).`);
   return { path: p, abs: resolvePath(ctx.project, p) };
 }

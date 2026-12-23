@@ -23,14 +23,15 @@ import { AuthError, type Block, type Message, type ToolSpec } from "../llm/types
 import { runClaudeCode } from "../llm/claude-code";
 import { screenAgent, type TurnInfo } from "./screens";
 import { currentUserId, row, rows, run } from "../db";
+import { allowedSql, idsOf, withAccess } from "../library/access";
 import { overview } from "../library/passages";
 import { folderOfConversation, freeName, NEW_TITLE, projectRow, resolvePath, type ProjectRow } from "../projects";
 import { beginChange, endChange } from "../projects/versions";
 import { REFUSED } from "@/prompts/common";
-import { CLAUDE_CODE } from "@/prompts/chat";
+import { claudeCodePrompt } from "@/prompts/chat";
 import type { MessengerCapabilities } from "@shared/messenger";
 
-type Conversation = { state: ConversationState; messages: Message[]; resourcesKey: string; provider: string; tokens: number; lastAt: number };
+type Conversation = { state: ConversationState; messages: Message[]; provider: string; tokens: number; lastAt: number };
 const conversations = new Map<string, Conversation>();
 
 /** Past this many input tokens a conversation starts again from its transcript (calls stay fast). */
@@ -86,7 +87,7 @@ function conversationRow(req: ChatRequest, userId: number): ConversationRow {
   if (was && was.owner_id !== userId) throw Object.assign(new Error("This conversation is another user's."), { status: 403 });
   if (!was) {
     if (req.projectId) projectRow(req.projectId);
-    run("INSERT INTO conversation (id, owner_id, screen, project_id, title, resources) VALUES (?, ?, ?, ?, ?, ?)", req.conversationId, userId, req.screen, req.projectId ?? null, titled(req.message), req.scope.resources?.join(", ") || null);
+    run("INSERT INTO conversation (id, owner_id, screen, project_id, title) VALUES (?, ?, ?, ?, ?)", req.conversationId, userId, req.screen, req.projectId ?? null, titled(req.message));
   } else run("UPDATE conversation SET updated_at = CURRENT_TIMESTAMP, title = ? WHERE id = ?", was.title === NEW_TITLE ? titled(req.message) : was.title, req.conversationId);
   if (req.scope.viewer) run("UPDATE conversation SET tabs = ? WHERE id = ?", JSON.stringify(req.scope.viewer), req.conversationId);
   return row<ConversationRow>("SELECT * FROM conversation WHERE id = ?", req.conversationId)!;
@@ -98,43 +99,41 @@ function keepMessages(conversationId: string, items: ChatItem[]) {
   items.forEach((m, i) => run("INSERT INTO message (conversation_id, position, role, text, data) VALUES (?, ?, ?, ?, ?)", conversationId, at + i, m.kind, m.text, JSON.stringify(m)));
 }
 
-/** The documents chosen in the chat: their names, sizes and sections (their text is read with search_documents / read_document). */
-function resourcesText(ids: number[], userId: number) {
-  if (!ids.length) return "";
-  const lines = overview(userId, ids);
-  return lines.length ? `The documents the user chose for this conversation (look in them first: search_documents with their ids, read_document for a part):\n${lines.join("\n")}` : "";
-}
-
 /** The project's own instructions: those written in the app, and the folder's CLAUDE.md or AGENTS.md. */
-async function projectText(p: ProjectRow) {
-  if (p.kind === "teams") return "";
+async function projectText(p: ProjectRow, teams: boolean) {
   const out: string[] = [];
-  if (p.kind === "project") out.push(`# The project\n\n"${p.name}", the folder ${p.path}.`);
+  if (p.kind === "project" && !teams) out.push(`# The project\n\n"${p.name}", the folder ${p.path}.`);
   if (p.instructions?.trim()) out.push(`Its instructions, from the user (follow them in every conversation):\n${p.instructions.trim()}`);
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+  // A Teams chat has only what the user wrote for the assistant in the app: the folder's files are not for it.
+  for (const name of teams ? [] : ["CLAUDE.md", "AGENTS.md"]) {
     const text = await readFile(join(p.path, name), "utf8").catch(() => "");
     if (text.trim()) {
       out.push(`The folder's ${name}:\n${text.trim().slice(0, 20_000)}`);
       break;
     }
   }
-  const names = (kind: "report" | "dataset" | "resource") => {
-    const ids = [...(p.favorites ?? "").matchAll(new RegExp(`\\b${kind}:(\\d+)`, "g"))].map((m) => Number(m[1]));
-    return ids.length ? rows<{ id: number; name: string }>(`SELECT id, name FROM ${kind} WHERE id IN (${ids.join(",")}) AND (public = 1 OR owner_id = ?)`, p.owner_id).map((r) => `${kind} ${r.id} "${r.name}"`) : [];
+  const names = (kind: "report" | "dataset") => {
+    const ids = idsOf(p.favorites, kind);
+    return ids.length ? rows<{ id: number; name: string }>(`SELECT id, name FROM ${kind} WHERE id IN (${ids.join(",")}) AND (public = 1 OR owner_id = ?)${allowedSql(kind)}`, p.owner_id).map((r) => `${kind} ${r.id} "${r.name}"`) : [];
   };
-  const favorites = [...names("report"), ...names("dataset"), ...names("resource")];
+  const favorites = [...names("report"), ...names("dataset")];
   if (favorites.length) out.push(`The Library's items chosen for this project (use them first): ${favorites.join(", ")}.`);
+  const documents = idsOf(p.favorites, "resource");
+  const lines = documents.length ? overview(p.owner_id, documents) : [];
+  if (lines.length) out.push(`The documents chosen for this project (look in them first: search_documents with their ids, read_document for a part):\n${lines.join("\n")}`);
   return out.join("\n\n");
 }
 
 /** Put at the top of every message: the folder and its files, the open tabs, what the Library holds, the tools. */
-async function reminder(ctx: ToolContext, tools: Tool[], userId: number) {
+async function reminder(ctx: ToolContext, tools: Tool[], userId: number, home: ProjectRow) {
   const lines: string[] = [];
   const files = await listing(ctx, { depth: 2, max: 60 }).catch(() => undefined);
   if (files) lines.push(files.lines.length ? `Files of the ${ctx.project.kind === "project" ? `project "${ctx.project.name}"` : "conversation's folder"}${files.more || files.truncated ? " (the first ones: list_files for the others)" : ""}:\n${files.lines.join("\n")}` : "The folder is empty.");
   if (!ctx.scope.teams) lines.push(`Tabs open next to the chat:\n${viewerText(viewerOf(ctx))}`);
-  const count = (t: string, w = "") => row<{ n: number }>(`SELECT count(*) AS n FROM ${t} WHERE (public = 1 OR owner_id = ?)${w}`, userId)!.n;
+  const count = (t: "dataset" | "report" | "resource", w = "") => row<{ n: number }>(`SELECT count(*) AS n FROM ${t} WHERE (public = 1 OR owner_id = ?)${allowedSql(t)}${w}`, userId)!.n;
   lines.push(`The Library: ${count("dataset")} semantic models, ${count("report", " AND kind = 'library'")} reports, ${count("resource")} documents (SELECT id, name, description FROM dataset / report / resource).`);
+  if (home.excluded) lines.push("Some items of the Library are kept out of this project by the user (Project settings › Library): they do not exist here.");
+  if (!ctx.scope.teams && !home.commands) lines.push("Terminal commands and scripts are off in this project (the user can allow them in Project settings › Terminal commands): work with the other tools; say it only when a script is really needed.");
   lines.push(`Today: ${new Date().toISOString().slice(0, 10)}. Tools: ${tools.map((x) => x.name).join(", ")}.`);
   return lines.join("\n");
 }
@@ -162,22 +161,25 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
   const agent = screenAgent(req.screen);
   const convRow = conversationRow(req, userId);
   const project = await folderOfConversation(req.conversationId);
-  const messenger = req.scope.teams ? row<{ enabled: number; can_dax: number; can_gif: number; can_excel: number; can_powerpoint: number; can_powerbi: number }>("SELECT * FROM messenger WHERE id = ? AND owner_id = ?", req.scope.teams.messengerId, userId) : undefined;
+  const messenger = req.scope.teams ? row<{ project_id: number | null; can_dax: number; can_gif: number; can_excel: number; can_powerpoint: number; can_powerbi: number; can_files: number }>("SELECT * FROM messenger WHERE id = ? AND owner_id = ?", req.scope.teams.messengerId, userId) : undefined;
   if (req.scope.teams && !messenger) throw new Error("No such Teams assistant.");
-  const capabilities: MessengerCapabilities | undefined = messenger ? { dax: !!messenger.can_dax, gif: !!messenger.can_gif, excel: !!messenger.can_excel, powerpoint: !!messenger.can_powerpoint, powerbi: !!messenger.can_powerbi } : undefined;
+  const capabilities: MessengerCapabilities | undefined = messenger ? { dax: !!messenger.can_dax, gif: !!messenger.can_gif, excel: !!messenger.can_excel, powerpoint: !!messenger.can_powerpoint, powerbi: !!messenger.can_powerbi, files: !!messenger.can_files } : undefined;
+  // Whose instructions, Library items and commands apply: a Teams chat works in a folder of its own, for its assistant's project.
+  const home = messenger?.project_id ? projectRow(messenger.project_id) : project;
+  const allowed = <T>(fn: () => T) => withAccess(home, fn);
   const turn: TurnInfo = { conversationId: req.conversationId, userId, scope: req.scope, capabilities };
   const provider = s.ai.provider;
   // Claude Code works in the folder with its own tools; the app gives the others.
   const native = provider === "claude-code" && !req.scope.teams;
-  const tools = agent.tools(turn).filter((t) => !native || !NATIVE_TOOLS.has(t.name));
+  const tools = agent.tools(turn).filter((t) => (!native || !NATIVE_TOOLS.has(t.name)) && (home.commands || t.name !== "run_script"));
   const tables = agent.tables.filter((x) => TABLES[x]);
-  const system = [agent.system(turn), native ? CLAUDE_CODE : "", `# The Library's tables\n\n${tables.map(tableText).join("\n\n")}`, await projectText(project)].filter(Boolean).join("\n\n");
+  const system = [agent.system(turn), native ? claudeCodePrompt(!!home.commands) : "", `# The Library's tables\n\n${tables.map(tableText).join("\n\n")}`, await allowed(() => projectText(home, !!req.scope.teams))].filter(Boolean).join("\n\n");
   let conv = conversations.get(req.conversationId);
   if (conv && conv.provider !== provider) conv = undefined; // another provider: restarted from the transcript
   let transcript = "";
   if (!conv) {
     const before = rows<{ role: string; text: string }>("SELECT role, text FROM message WHERE conversation_id = ? ORDER BY position", req.conversationId);
-    conv = { state: { id: req.conversationId, screen: req.screen, scratch: {} }, messages: [], resourcesKey: "", provider, tokens: 0, lastAt: Date.now() };
+    conv = { state: { id: req.conversationId, screen: req.screen, scratch: {} }, messages: [], provider, tokens: 0, lastAt: Date.now() };
     transcript = req.transcript ?? before.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`).join("\n\n");
     conversations.set(req.conversationId, conv);
   }
@@ -247,19 +249,9 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
   const session = provider === "claude-code" ? convRow.claude_session : undefined;
   const earlier = transcript && `Earlier in this conversation (the server restarted it):\n${transcript.slice(-20_000)}`;
   if (earlier && !session) notes.push(earlier);
-  // The documents chosen for a Teams assistant: said at the start, and again when the choice changes.
-  const resourcesKey = (req.scope.resources ?? []).slice().sort().join(",");
-  if (resourcesKey !== conv.resourcesKey) {
-    const text = resourcesText(req.scope.resources ?? [], userId);
-    if (text) notes.push(text);
-    else if (conv.resourcesKey) notes.push("No document is chosen any more: forget the documents given before.");
-    conv.resourcesKey = resourcesKey;
-  }
-  const chosen = req.scope.inspirations ?? [];
-  if (chosen.length) notes.push(`You work with: ${chosen.map((i) => `${i.kind} ${i.id} "${row<{ name: string }>(`SELECT name FROM ${i.kind} WHERE id = ?`, i.id)?.name ?? "?"}"`).join(", ")}.`);
   const files = await takeFiles(project, req.conversationId, req.files ?? [], content, notes);
   if (files.length) say({ type: "effect", name: "attached", data: files });
-  content.unshift({ type: "text", text: [`<context>\n${await reminder(ctx, tools, userId)}\n</context>`, ...notes.map((n) => `<note>\n${n}\n</note>`), req.message].join("\n\n") });
+  content.unshift({ type: "text", text: [`<context>\n${await allowed(() => reminder(ctx, tools, userId, home))}\n</context>`, ...notes.map((n) => `<note>\n${n}\n</note>`), req.message].join("\n\n") });
   conv.messages.push({ role: "user", content });
   keepMessages(req.conversationId, [{ kind: "user", text: req.message, files }]);
 
@@ -273,19 +265,19 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
     try {
       if (!t) throw new Error(`No tool "${name}". Tools: ${tools.map((x) => x.name).join(", ")}.`);
       if (req.scope.teams) {
-        // Settings changed while answering: a capability turned off, or the assistant disabled.
-        const now = row<{ enabled: number }>("SELECT enabled FROM messenger WHERE id = ?", req.scope.teams.messengerId);
-        if (!now?.enabled) throw new Error("The assistant was disabled.");
+        // Its answers turned off (or the chat unlinked) while it was answering.
+        const now = row<{ enabled: number }>("SELECT enabled FROM messenger_chat WHERE messenger_id = ? AND chat_id = ?", req.scope.teams.messengerId, req.scope.teams.chatId);
+        if (!now?.enabled) throw new Error("The answers were turned off in this chat.");
       }
       const parsed = t.args.safeParse(rawArgs ?? {});
       if (!parsed.success) throw new Error(`Wrong arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}`);
       try {
-        output = await t.run(parsed.data, ctx);
+        output = await allowed(() => t.run(parsed.data, ctx));
       } catch (first) {
         // A read tool that failed on a passing network / service error is tried once more.
         if (t.changes || !/ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|socket hang up|Stream closed|\b(429|502|503|504)\b/i.test(describeError(first))) throw first;
         await new Promise((r) => setTimeout(r, 1500));
-        output = await t.run(parsed.data, ctx);
+        output = await allowed(() => t.run(parsed.data, ctx));
       }
     } catch (e) {
       output = describeError(e);
@@ -305,7 +297,7 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
   try {
     if (provider === "claude-code") {
       await runClaudeCode({
-        system, tools, runTool, emit: say, signal, native, project, conversationId: req.conversationId,
+        system, tools, runTool, emit: say, signal, native, project, commands: !!home.commands, conversationId: req.conversationId,
         model: s.ai.model, effort: s.ai.effort, maxSteps: s.ai.maxSteps, config: s.ai.claudeCode, user: conv.messages.at(-1)!, session, earlier: session ? earlier || undefined : undefined,
         approve: ctx.approve,
         onSession: (id) => run("UPDATE conversation SET claude_session = ? WHERE id = ?", id, req.conversationId),

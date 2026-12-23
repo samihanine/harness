@@ -19,7 +19,7 @@ import { Mascot, outfitOf } from "@/features/mascot";
 import { ProjectSettings } from "@/features/projects/dialogs";
 import { errorText, get, patch } from "@/lib/api";
 import { deleteConversation, useChat, useConversations, type Chat } from "@/lib/chat";
-import { projectsChanged, useProject, useProjects, useTree, type Project } from "@/lib/projects";
+import { at, projectsChanged, useProject, useProjects, useTree, type Project } from "@/lib/projects";
 import { useSettings } from "@/lib/settings";
 import { useLocal } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -173,6 +173,39 @@ export function Conversation({ id, projectId, fresh }: { id: string; projectId?:
     },
     [chat.id, chat.conversation, chat.setViewer, chat.ensure], // eslint-disable-line react-hooks/exhaustive-deps
   );
+  // A tab whose file is no longer in the tree: closed when it is gone, kept under its own path when it is there (just
+  // made: the tree follows; given another way, as an absolute path).
+  useEffect(() => {
+    if (!project || !tree.loaded || tree.error) return;
+    const known = new Set(tree.entries.map((e) => e.path));
+    const lost = tabs.filter((t) => !known.has(t.path));
+    if (!lost.length) return;
+    const t = setTimeout(() => {
+      for (const { path } of lost)
+        void get<{ path: string | null }>(at(project.id, "where", path)).then((w) => {
+          if (w.path === null) chat.setViewer((v) => closeTab(v, path));
+          else if (w.path !== path) chat.setViewer((v) => movedTabs(v, path, w.path!));
+        }, () => undefined);
+    }, 800);
+    return () => clearTimeout(t);
+  }, [project?.id, tree.entries, tree.loaded, tree.error, tabs, chat.setViewer]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Full screen: the files over the whole app, and the browser's own full screen when it allows it. Esc leaves both.
+  const [full, setFull] = useState(false);
+  const goFull = useCallback((on: boolean) => {
+    setFull(on);
+    if (on) void document.documentElement.requestFullscreen?.().catch(() => undefined);
+    else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    if (!full) return;
+    const left = () => !document.fullscreenElement && setFull(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[role=dialog]") && goFull(false);
+    document.addEventListener("fullscreenchange", left);
+    window.addEventListener("keydown", key);
+    return () => (document.removeEventListener("fullscreenchange", left), window.removeEventListener("keydown", key));
+  }, [full, goFull]);
+  useEffect(() => void (full && !showPanel && goFull(false)), [full, showPanel, goFull]);
   const lastItem = chat.items.at(-1);
   const follow = useFollow(`${chat.items.length}:${lastItem?.kind === "assistant" ? `${lastItem.text.length}:${lastItem.tools.length}` : ""}:${chat.status}:${!!chat.approval}:${chat.running}`);
 
@@ -212,7 +245,7 @@ export function Conversation({ id, projectId, fresh }: { id: string; projectId?:
             {!empty && <span className="min-w-0 truncate px-1 font-medium">{chat.conversation?.title}</span>}
           </div>
           <ConversationMenu chat={chat} />
-          {empty && own && <Button variant="ghost" size="icon-sm" title="Project settings" aria-label="Project settings" onClick={() => setEditing(true)}><Settings2Icon /></Button>}
+          {project && <Button variant="ghost" size="icon-sm" title={own ? "Project settings" : "Settings of this folder"} aria-label="Project settings" onClick={() => setEditing(true)}><Settings2Icon /></Button>}
           {folded && tabs.length > 0 && <Button variant="ghost" size="sm" onClick={() => setFolded(false)}><PanelRightOpenIcon /> {tabs.length} open</Button>}
           <Button variant="ghost" size="icon-sm" aria-pressed={showTree} disabled={!project} title={project ? "The folder's files" : "The conversation has no file yet"} aria-label="Files" className={cn(showTree && "bg-muted")} onClick={() => setTreeOpen(!showTree)}><FolderTreeIcon /></Button>
         </header>
@@ -243,8 +276,8 @@ export function Conversation({ id, projectId, fresh }: { id: string; projectId?:
         <>
           {showPanel && <div onPointerDown={drag} onDoubleClick={() => setWidth(null)} title="Drag to resize (double-click: default width)" className="hidden w-1.5 shrink-0 cursor-col-resize border-r hover:bg-border lg:block" />}
           {/* Folded, the files stay drawn out of sight: an embedded report takes seconds to load again. */}
-          <div className={cn("bg-card", showPanel ? "absolute inset-0 z-20 lg:relative lg:z-0 lg:min-w-0 lg:flex-1" : "pointer-events-none invisible absolute inset-y-0 right-0 -z-10 w-[55%]")} inert={!showPanel}>
-            <FilePanel project={project.id} tree={tree} viewer={chat.viewer} onChange={chat.setViewer} onAdd={() => setAdding({ folder: "", start: "choice" })} onFold={() => setFolded(true)} />
+          <div className={cn("bg-card", showPanel && full ? "fixed inset-0 z-40" : showPanel ? "absolute inset-0 z-20 lg:relative lg:z-0 lg:min-w-0 lg:flex-1" : "pointer-events-none invisible absolute inset-y-0 right-0 -z-10 w-[55%]")} inert={!showPanel}>
+            <FilePanel project={project.id} tree={tree} viewer={chat.viewer} onChange={chat.setViewer} onAdd={() => setAdding({ folder: "", start: "choice" })} onFold={() => setFolded(true)} full={full} onFull={goFull} />
           </div>
         </>
       )}

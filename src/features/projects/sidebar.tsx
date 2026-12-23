@@ -4,15 +4,18 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
-import { ChevronRightIcon, EllipsisIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, LibraryIcon, Loader2Icon, PanelLeftCloseIcon, PanelLeftOpenIcon, PencilIcon, PinIcon, PinOffIcon, SearchIcon, Settings2Icon, SettingsIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
+import { ChevronRightIcon, EllipsisIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, LibraryIcon, Loader2Icon, MessagesSquareIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PencilIcon, PinIcon, PinOffIcon, SearchIcon, Settings2Icon, SettingsIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import type { LinkedChat } from "@shared/messenger";
+import type { MainSearch } from "@/lib/address";
 import { errorText, get, patch } from "@/lib/api";
 import { deleteConversation, isRunning, isWaiting, useChatVersion, useConversations, type ConversationRow } from "@/lib/chat";
 import { projectsChanged, useProjects, type Project } from "@/lib/projects";
 import { useLocal } from "@/lib/store";
+import { useLinkedChats } from "@/lib/teams";
 import { cn } from "@/lib/utils";
 import { NewProjectDialog, ProjectSettings } from "./dialogs";
 
@@ -52,6 +55,16 @@ function ChatRow({ c, active, nested, onOpen, onGone }: { c: ConversationRow; ac
     >
       <span className="min-w-0 flex-1 truncate">{c.title}</span>
       {isWaiting(c.id) ? <span className="size-2 shrink-0 rounded-full bg-primary" title="Waiting for your go-ahead" /> : isRunning(c.id) ? <Loader2Icon className="!size-3.5 animate-spin text-muted-foreground" /> : null}
+    </Row>
+  );
+}
+
+/** A Teams chat linked to the project: violet, above its conversations; its dot says whether it is answered. */
+function TeamsRow({ c, active, onOpen }: { c: LinkedChat; active: boolean; onOpen: () => void }) {
+  return (
+    <Row active={active} onClick={onOpen} nested title={`${c.name} (Teams): answers ${c.enabled ? "on" : "off"}${c.error ? ` — ${c.error}` : ""}`}>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[var(--teams)]"><MessagesSquareIcon className="!size-3.5" /><span className="truncate">{c.name}</span></span>
+      {c.answering ? <Loader2Icon className="!size-3.5 animate-spin text-[var(--teams)]" /> : c.error ? <span className="size-2 shrink-0 rounded-full bg-destructive" /> : c.enabled ? <span className="size-2 shrink-0 rounded-full bg-[var(--teams)]" /> : null}
     </Row>
   );
 }
@@ -103,19 +116,20 @@ export function Sidebar({ signedIn }: { signedIn?: boolean }) {
   useChatVersion();
   const navigate = useNavigate();
   const path = useLocation({ select: (l) => l.pathname });
-  const search = useSearch({ strict: false }) as { c?: string; p?: number };
+  const search = useSearch({ strict: false }) as MainSearch;
   const [folded, setFolded] = useLocal("sidebar-folded", typeof window !== "undefined" && window.innerWidth < 900);
   const projects = useProjects();
   const chats = useConversations();
+  const teams = useLinkedChats();
   const [opened, setOpened] = useState<Set<number>>(new Set());
   const [searching, setSearching] = useState(false);
   const [making, setMaking] = useState(false);
   const [editing, setEditing] = useState<Project>();
   const main = path === "/";
   const current = main ? chats?.find((c) => c.id === search.c) : undefined;
-  const openProject = main ? (search.p ?? (current?.project_kind === "project" ? (current.project_id ?? undefined) : undefined)) : undefined;
+  const openProject = main ? (search.p ?? teams.find((t) => t.id === search.t)?.projectId ?? (current?.project_kind === "project" ? (current.project_id ?? undefined) : undefined)) : undefined;
   useEffect(() => void (openProject && setOpened((o) => (o.has(openProject) ? o : new Set(o).add(openProject)))), [openProject]);
-  const go = (s: { c?: string; p?: number }) => void navigate({ to: "/", search: s });
+  const go = (s: MainSearch) => void navigate({ to: "/", search: s });
   const gone = (id: string) => () => search.c === id && go({});
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -155,7 +169,7 @@ export function Sidebar({ signedIn }: { signedIn?: boolean }) {
         <Button variant="ghost" size="icon-sm" title="Fold the sidebar" aria-label="Fold the sidebar" onClick={() => setFolded(true)}><PanelLeftCloseIcon /></Button>
       </div>
       <div className="flex shrink-0 flex-col px-2 pb-2">
-        <Row icon={<SquarePenIcon />} onClick={() => go({})} active={main && !search.c && !search.p} title="Ctrl+Shift+O">New chat</Row>
+        <Row icon={<SquarePenIcon />} onClick={() => go({})} active={main && !search.c && !search.p && !search.t} title="Ctrl+Shift+O">New chat</Row>
         <Row icon={<SearchIcon />} onClick={() => setSearching(true)} title="Ctrl+K">Search chats</Row>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -163,17 +177,18 @@ export function Sidebar({ signedIn }: { signedIn?: boolean }) {
         <Row icon={<FolderPlusIcon />} onClick={() => setMaking(true)}>New project</Row>
         {projects?.map((p) => {
           const isOpen = opened.has(p.id);
+          const linked = teams.filter((t) => t.projectId === p.id);
           const list = (chats ?? []).filter((c) => c.project_id === p.id);
           return (
             <div key={p.id}>
               <Row
-                active={openProject === p.id && !search.c}
+                active={openProject === p.id && !search.c && !search.t}
                 title={p.missing ? `Its folder is no longer there: ${p.path}` : p.path}
                 icon={isOpen ? <FolderOpenIcon /> : <FolderIcon />}
                 onClick={() => go({ p: p.id })}
                 menu={
                   <>
-                    {list.length > 0 && <button aria-label={isOpen ? "Fold" : "Unfold"} onClick={() => setOpened((o) => (o.has(p.id) ? (o.delete(p.id), new Set(o)) : new Set(o).add(p.id)))} className="rounded-md p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"><ChevronRightIcon className={cn("size-4 transition-transform", isOpen && "rotate-90")} /></button>}
+                    {list.length + linked.length > 0 && <button aria-label={isOpen ? "Fold" : "Unfold"} onClick={() => setOpened((o) => (o.has(p.id) ? (o.delete(p.id), new Set(o)) : new Set(o).add(p.id)))} className="rounded-md p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"><ChevronRightIcon className={cn("size-4 transition-transform", isOpen && "rotate-90")} /></button>}
                     <More label={`Actions on ${p.name}`}>
                       <DropdownMenuItem onSelect={() => go({ p: p.id })}><SquarePenIcon /> New chat</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setEditing(p)}><Settings2Icon /> Settings</DropdownMenuItem>
@@ -184,6 +199,7 @@ export function Sidebar({ signedIn }: { signedIn?: boolean }) {
               >
                 <span className={cn("min-w-0 flex-1 truncate", p.missing && "text-muted-foreground line-through")}>{p.name}</span>
               </Row>
+              {isOpen && linked.map((t) => <TeamsRow key={t.id} c={t} active={main && t.id === search.t} onOpen={() => go({ t: t.id })} />)}
               {isOpen && list.map((c) => <ChatRow key={c.id} c={c} nested active={main && c.id === search.c} onOpen={() => go({ c: c.id })} onGone={gone(c.id)} />)}
             </div>
           );

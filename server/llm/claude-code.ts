@@ -62,6 +62,8 @@ const toMcp = (o: ToolOutput, isError: boolean) => ({
 /** Its tools that make no sense here: the app has its own questions, tabs and schedule. */
 const NOT_HERE = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree", "CronCreate", "CronDelete", "CronList", "Skill", "SlashCommand"];
 const COMMANDS = new Set(["Bash", "PowerShell"]);
+/** All that runs a command, or follows one. */
+const SHELL = [...COMMANDS, "BashOutput", "KillShell", "KillBash", "Monitor"];
 const EDITS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 /** A command that removes files: asked even when scripts run without asking. */
 const REMOVES = /(^|[\s;&|(`])(rm|rmdir|unlink|shred|del|erase|rd|ri|remove-item)\b|\bfind\b.*-delete|\bgit\s+(clean|reset|checkout)\b/i;
@@ -80,6 +82,8 @@ type Run = {
   /** With its own tools, in the project's folder. */
   native?: boolean;
   project?: ProjectRow;
+  /** Terminal commands allowed in this project (its settings): without them, the shell's tools are not there. */
+  commands?: boolean;
   conversationId?: string;
   approve?: (a: Approval) => Promise<void>;
   model: string;
@@ -147,6 +151,7 @@ async function runSession(o: Run, onStart: () => void) {
     const path = info.blockedPath ?? pathOf(input);
     if (EDITS.has(name) && path && inProject(path)) return allow;
     try {
+      if (SHELL.includes(name) && !o.commands) throw new Error("Terminal commands are off in this project (Project settings › Terminal commands).");
       if (COMMANDS.has(name)) {
         const command = String(input.command ?? "");
         const outside = info.blockedPath && !inProject(info.blockedPath);
@@ -208,7 +213,7 @@ async function runSession(o: Run, onStart: () => void) {
     ...(helper ? { settings: { apiKeyHelper: helper } } : {}),
     systemPrompt: project ? { type: "preset", preset: "claude_code", append: o.system } : o.system,
     tools: project ? { type: "preset", preset: "claude_code" } : [],
-    ...(project ? { disallowedTools: NOT_HERE } : {}),
+    ...(project ? { disallowedTools: o.commands ? NOT_HERE : [...NOT_HERE, ...SHELL] } : {}),
     mcpServers: { hub: server },
     strictMcpConfig: true,
     permissionMode: "default",

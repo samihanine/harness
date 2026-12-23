@@ -3,7 +3,7 @@
  * Every path a tool, a route or the screen gives is resolved here, inside the project's folder only (links followed),
  * never into the app's own data (.local holds the database and the tokens; its projects are the exception).
  */
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync as realpath, statSync } from "node:fs";
 import { cp, mkdir, readdir, rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
@@ -11,10 +11,13 @@ import type { TreeEntry } from "@shared/files";
 import { DATA_DIR } from "../settings";
 import { currentUserId, row, rows, run } from "../db";
 
-export type ProjectRow = { id: number; owner_id: number; name: string; path: string; kind: "project" | "scratch" | "teams"; managed: number; instructions: string | null; favorites: string | null; pinned: number; created_at: string; updated_at: string };
+export type ProjectRow = { id: number; owner_id: number; name: string; path: string; kind: "project" | "scratch" | "teams"; managed: number; instructions: string | null; favorites: string | null; excluded: string | null; commands: number; pinned: number; created_at: string; updated_at: string };
 
 export const PROJECTS_DIR = join(DATA_DIR, "projects");
 const TRASH = join(DATA_DIR, "trash");
+
+/** The native one gives a file's own case on Windows. */
+const realpathSync = realpath.native;
 
 const notFound = (m: string) => Object.assign(new Error(m), { status: 404 });
 const refused = (m: string) => Object.assign(new Error(m), { status: 400 });
@@ -86,6 +89,11 @@ export async function createProject(o: { name?: string; path?: string; kind?: Pr
 /** Removes a project and its conversations. The user's own folder stays; one made by the app goes to .local/trash. */
 export async function removeProject(id: number) {
   const p = projectRow(id);
+  // Its Teams assistant goes with it, and the folders its chats worked in (rows only: the files are in the project's).
+  for (const m of rows<{ id: number }>("SELECT id FROM messenger WHERE project_id = ?", id)) {
+    for (const c of rows<{ project_id: number }>("SELECT project_id FROM conversation WHERE id LIKE ? AND project_id IS NOT NULL", `teams:${m.id}:%`)) run("DELETE FROM project WHERE id = ? AND kind = 'teams'", c.project_id);
+    run("DELETE FROM messenger WHERE id = ?", m.id);
+  }
   run("DELETE FROM conversation WHERE project_id = ?", id);
   run("DELETE FROM project WHERE id = ?", id);
   if (p.managed && inside(real(resolve(PROJECTS_DIR)), real(p.path)) && existsSync(p.path)) {
@@ -99,18 +107,21 @@ export const NEW_TITLE = "New conversation";
 
 type ConversationFolder = { id: string; project_id: number | null; title: string; screen: string };
 
-/** A Teams assistant's folder; each of its chats works in a folder of its own inside it (a chat never sees another's files). */
+/**
+ * A Teams assistant's project (made when it has none); each of its chats works in a folder of its own inside it, Teams/<chat>
+ * (a chat never sees another's files, nor the project's unless the assistant may read them).
+ */
 export async function folderOfMessenger(messengerId: number, chat?: { conversationId: string; name: string }): Promise<ProjectRow> {
   const m = row<{ name: string; project_id: number | null }>("SELECT name, project_id FROM messenger WHERE id = ? AND owner_id = ?", messengerId, currentUserId());
   if (!m) throw notFound("No such Teams assistant.");
   let own = m.project_id ? row<ProjectRow>("SELECT * FROM project WHERE id = ?", m.project_id) : undefined;
   if (!own) {
-    own = await createProject({ name: m.name, kind: "teams" });
+    own = await createProject({ name: m.name });
     run("UPDATE messenger SET project_id = ? WHERE id = ?", own.id, messengerId);
   }
   if (!chat) return own;
   const id = row<{ id: number }>("INSERT INTO project (owner_id, name, path, kind, managed) VALUES (?, ?, '', 'teams', 1) RETURNING id", currentUserId(), chat.name)!.id;
-  const path = join(own.path, `${safeName(chat.name)}-${id}`);
+  const path = join(own.path, "Teams", `${safeName(chat.name)}-${id}`);
   await mkdir(path, { recursive: true });
   run("UPDATE project SET path = ? WHERE id = ?", realpathSync(path), id);
   run("UPDATE conversation SET project_id = ? WHERE id = ?", id, chat.conversationId);
@@ -161,6 +172,18 @@ export const listProjects = () =>
 
 /** A path as the project shows it: relative, "/" separated. */
 export const cleanPath = (path: string) => path.replace(/\\/g, "/").replace(/^\.?\/+/, "").replace(/\/+/g, "/").replace(/\/$/, "");
+
+/**
+ * A path as given by the AI (Claude Code uses absolute ones) as the tree shows it: a tab, a version and the tree's entry
+ * are then the same file. On Windows and macOS, with the case it has on the disk.
+ */
+export function inProject(p: Pick<ProjectRow, "path">, path: string) {
+  const abs = isAbsolute(path) || /^[a-z]:[\\/]/i.test(path);
+  const target = abs ? resolve(path) : resolve(p.path, cleanPath(path) || ".");
+  if (!abs && (process.platform === "linux" || !existsSync(target))) return cleanPath(path);
+  const root = real(p.path);
+  return inside(root, real(target)) ? relative(root, real(target)).split(sep).join("/") : cleanPath(path);
+}
 
 /** The absolute path of a file of the project (`path` relative, or absolute inside it); refused outside. */
 export function resolvePath(p: Pick<ProjectRow, "path">, path: string) {

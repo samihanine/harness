@@ -14,18 +14,14 @@ export type ScreenId = "chat" | "teams";
 
 /** An element of the database (src/prompts/tables.ts says what each is). */
 export type ItemKind = "report" | "dataset" | "messenger" | "layout" | "resource";
-export type ItemRef = { kind: ItemKind; id: number };
 
 /** A file sent to the server with a message (copied into the conversation's folder). */
 export type FileRef = { id: string; name: string; type: string; size: number };
 
-/** What a message comes with: the tabs open next to the chat, and in Teams the assistant and what it works with. */
+/** What a message comes with: the tabs open next to the chat, and in Teams the assistant and its chat. */
 export type ChatScope = {
   viewer?: Viewer;
   teams?: { messengerId: number; chat: string; chatId: string };
-  /** Teams: the reports and models the assistant works with, its documents (resource ids). */
-  inspirations?: ItemRef[];
-  resources?: number[];
 };
 
 /** What the assistant asks the user before doing it: a script to run, files to delete. */

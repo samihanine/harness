@@ -7,7 +7,7 @@ import { reportModel } from "@server/elements/report";
 import { checkFolder } from "@server/folders/outline";
 import { folderFiles, reportOfFolder } from "@server/folders/report";
 import { layoutOf, projectDeck } from "@server/presenter/deck";
-import { cleanPath, resolvePath, type ProjectRow } from "@server/projects";
+import { inProject, resolvePath, type ProjectRow } from "@server/projects";
 import { beginChange, endChange } from "@server/projects/versions";
 import { readTrainer } from "@server/trainer/view";
 import type { ToolContext } from "../tool";
@@ -34,7 +34,7 @@ export const visualTypes = () => new Set(rows<{ visual_type: string }>("SELECT D
 
 /** What is wrong in a document just written ("" when nothing is, or when its kind is not checked). */
 export async function checkDocument(project: ProjectRow, raw: string): Promise<string> {
-  const path = cleanPath(raw);
+  const path = inProject(project, raw);
   const text = () => readFile(resolvePath(project, path), "utf8").then((t) => t.replace(/^\uFEFF/, ""));
   const say = (what: string, list: string[]) => (list.length ? `${what}: ${list.slice(0, 12).join(" | ")}${list.length > 12 ? ` (+${list.length - 12})` : ""}` : "");
   try {

@@ -5,6 +5,7 @@
  * size, one call never gives more than a fixed number of characters: the conversation does not fill up with them.
  */
 import { rows } from "../db";
+import { allowedSql } from "./access";
 
 /** A passage: a few paragraphs under the same headings. */
 export type Passage = { doc: number; part: number; headings: string[]; text: string };
@@ -75,7 +76,7 @@ export function cut(doc: number, markdown: string) {
 function docs(userId: number, ids?: number[]): Doc[] {
   const where = ids?.length ? ` AND id IN (${ids.map(() => "?").join(", ")})` : "";
   const list = rows<{ id: number; name: string; description: string | null; markdown: string | null; last_refresh: string | null; characters: number | null }>(
-    `SELECT id, name, description, markdown, last_refresh, characters FROM resource WHERE (public = 1 OR owner_id = ?)${where}`,
+    `SELECT id, name, description, markdown, last_refresh, characters FROM resource WHERE (public = 1 OR owner_id = ?)${allowedSql("resource")}${where}`,
     userId,
     ...(ids ?? []),
   );

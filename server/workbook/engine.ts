@@ -698,8 +698,13 @@ export type SheetView = {
   rows: { n: number; height?: number; cells: ({ v: string; s?: Record<string, string | number>; span?: [number, number] } | null)[] }[];
   columns: { name: string; width: number }[];
   frozen?: { rows: number; columns: number };
-  more: { rows: number; columns: number };
+  /** The first row and column of this page, and what the sheet holds in all. */
+  at: { row: number; column: number };
+  total: { rows: number; columns: number };
 };
+
+/** Rows and columns of a sheet given at once. */
+export const SHEET_PAGE = { rows: 300, columns: 40 };
 
 /** A number as its format shows it (enough for a look: decimals, thousands, %, dates). */
 function shown(cell: ExcelJS.Cell) {
@@ -721,22 +726,40 @@ function shown(cell: ExcelJS.Cell) {
 
 const css = (c?: Partial<ExcelJS.Color>) => (c?.argb ? `#${c.argb.slice(-6)}` : undefined);
 
-/** A sheet's first rows and columns as the screen draws them (values as shown, the main formats, merges). */
-export function sheetView(book: ExcelJS.Workbook, name?: string, maxRows = 300, maxCols = 40): SheetView {
+/**
+ * A page of a sheet as the screen draws it (values as shown, the main formats, merges): the rows from `row`, the columns
+ * from `column`, the frozen ones first (a table's header stays on each page).
+ */
+export function sheetView(book: ExcelJS.Workbook, name?: string, from: { row?: number; column?: number } = {}): SheetView {
   const ws = sheetOf(book, name);
   const used = usedBox(ws);
-  const bottom = Math.min(Math.max(used?.bottom ?? 0, 30), maxRows);
-  const right = Math.min(Math.max(used?.right ?? 0, 12), maxCols);
-  const merges = Object.values((ws as unknown as { _merges: Record<string, { model: { top: number; left: number; bottom: number; right: number } }> })._merges ?? {}).map((m) => m.model);
+  const total = { rows: used?.bottom ?? 0, columns: used?.right ?? 0 };
+  const pageStart = (at: number | undefined, count: number, size: number) => {
+    const n = Math.min(Math.max(1, Math.floor(at || 1)), Math.max(1, count)) - 1;
+    return n - (n % size) + 1;
+  };
+  const row = pageStart(from.row, total.rows, SHEET_PAGE.rows);
+  const column = pageStart(from.column, total.columns, SHEET_PAGE.columns);
+  const view = ws.views?.[0] as { state?: string; xSplit?: number; ySplit?: number } | undefined;
+  const frozen = { rows: view?.state === "frozen" ? Math.min(view.ySplit ?? 0, 20) : 0, columns: view?.state === "frozen" ? Math.min(view.xSplit ?? 0, 10) : 0 };
+  const spans = (at: number, held: number, end: number): [number, number][] => [...(at > 1 && held ? [[1, held] as [number, number]] : []), [at, end]];
+  const rowSpans = spans(row, frozen.rows, Math.min(Math.max(total.rows, 30), row + SHEET_PAGE.rows - 1));
+  const colSpans = spans(column, frozen.columns, Math.min(Math.max(total.columns, 12), column + SHEET_PAGE.columns - 1));
+  const range = (list: [number, number][]) => list.flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i));
+  const colNumbers = range(colSpans).filter((c) => !ws.getColumn(c).hidden);
+  // A merge cut by the page keeps the part of it that is there.
+  const merges = Object.values((ws as unknown as { _merges: Record<string, { model: { top: number; left: number; bottom: number; right: number } }> })._merges ?? {})
+    .map((m) => m.model)
+    .flatMap((m) => rowSpans.flatMap(([r1, r2]) => colSpans.map(([c1, c2]) => ({ top: Math.max(m.top, r1), bottom: Math.min(m.bottom, r2), left: Math.max(m.left, c1), right: Math.min(m.right, c2) }))))
+    .filter((m) => m.top <= m.bottom && m.left <= m.right);
   const inside = new Set<string>();
   for (const m of merges) for (let r = m.top; r <= m.bottom; r++) for (let c = m.left; c <= m.right; c++) if (r !== m.top || c !== m.left) inside.add(`${r}:${c}`);
   const rows: SheetView["rows"] = [];
-  for (let r = 1; r <= bottom; r++) {
+  for (const r of range(rowSpans)) {
     const rowObj = ws.getRow(r);
     if (rowObj.hidden) continue;
     const cells: SheetView["rows"][number]["cells"] = [];
-    for (let c = 1; c <= right; c++) {
-      if (ws.getColumn(c).hidden) continue;
+    for (const c of colNumbers) {
       if (inside.has(`${r}:${c}`)) {
         cells.push(null);
         continue;
@@ -762,13 +785,13 @@ export function sheetView(book: ExcelJS.Workbook, name?: string, maxRows = 300, 
     }
     rows.push({ n: r, ...(rowObj.height && { height: Math.round(rowObj.height * 1.33) }), cells });
   }
-  const view = ws.views?.[0] as { state?: string; xSplit?: number; ySplit?: number } | undefined;
   return {
     name: ws.name,
     sheets: book.worksheets.map((w) => ({ name: w.name, hidden: w.state !== "visible", color: css(w.properties.tabColor as ExcelJS.Color | undefined) })),
     rows,
-    columns: Array.from({ length: right }, (_, i) => i + 1).filter((c) => !ws.getColumn(c).hidden).map((c) => ({ name: colName(c), width: Math.round((ws.getColumn(c).width ?? 9) * 7 + 5) })),
-    ...(view?.state === "frozen" && { frozen: { rows: view.ySplit ?? 0, columns: view.xSplit ?? 0 } }),
-    more: { rows: Math.max(0, (used?.bottom ?? 0) - bottom), columns: Math.max(0, (used?.right ?? 0) - right) },
+    columns: colNumbers.map((c) => ({ name: colName(c), width: Math.round((ws.getColumn(c).width ?? 9) * 7 + 5) })),
+    ...(view?.state === "frozen" && { frozen }),
+    at: { row, column },
+    total,
   };
 }

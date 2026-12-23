@@ -1,11 +1,10 @@
 /** Settings in five tabs: General, AI, Power BI, Confluence, Teams assistants. Secrets are written to the server, never read back. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { BarChart3Icon, BookOpenTextIcon, BotIcon, CheckIcon, DatabaseIcon, EyeIcon, EyeOffIcon, DownloadIcon, ExternalLinkIcon, FolderOpenIcon, Loader2Icon, LogOutIcon, MessagesSquareIcon, PaletteIcon, PlugZapIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, Trash2Icon, UploadIcon } from "lucide-react";
+import { BarChart3Icon, BookOpenTextIcon, BotIcon, CheckIcon, DatabaseIcon, EyeIcon, EyeOffIcon, DownloadIcon, ExternalLinkIcon, FolderOpenIcon, Loader2Icon, LogOutIcon, PaletteIcon, PlugZapIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
 import type { Provider, SettingsPatch } from "@shared/types";
 import { Page } from "@/components/page";
-import { Teams } from "@/features/settings/teams";
 import { ErrorBox, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -18,7 +17,7 @@ import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/settings")({ component: Settings, validateSearch: (q: Record<string, unknown>) => ({ tab: typeof q.tab === "string" ? q.tab : undefined }) });
 
-type TabId = "general" | "ai" | "powerbi" | "confluence" | "teams";
+type TabId = "general" | "ai" | "powerbi" | "confluence";
 
 function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -217,7 +216,7 @@ function Ai({ s }: { s: AppSettings }) {
         <Field label="Check" hint="A short request to the chosen model.">
           <TestButton path="/settings/test-ai" />
         </Field>
-        <Field label="Scripts" hint="Programs the assistant writes and runs in the project's folder (Python, JavaScript, a command): they can do anything you can on this computer.">
+        <Field label="Scripts" hint="In the projects whose settings allow terminal commands (off by default): programs the assistant writes and runs in the folder can do anything you can on this computer.">
           <div className="flex gap-2">{([["ask", "Ask me each time"], ["allow", "Run without asking"]] as const).map(([v, label]) => <Button key={v} size="sm" variant={s.ai.scripts === v ? "dark" : "outline"} onClick={() => void save({ ai: { scripts: v } })}>{label}</Button>)}</div>
         </Field>
         <Field label="Maximum steps" hint="Tool calls per message.">
@@ -328,18 +327,17 @@ function Settings() {
   // The tab in the address (?tab=ai).
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const tab = (["general", "ai", "powerbi", "confluence", "teams"].includes(search.tab ?? "") ? search.tab : "general") as TabId;
+  const tab = (["general", "ai", "powerbi", "confluence"].includes(search.tab ?? "") ? search.tab : "general") as TabId;
   const setTab = (t: TabId) => void navigate({ search: { tab: t }, replace: true });
   const tabs = [
     { id: "general" as const, label: "General", icon: <PaletteIcon /> },
     { id: "ai" as const, label: "AI", icon: <BotIcon /> },
     { id: "powerbi" as const, label: "Power BI", icon: <span className="text-[11px] font-bold">BI</span> },
     { id: "confluence" as const, label: "Confluence", icon: <BookOpenTextIcon /> },
-    { id: "teams" as const, label: "Teams assistants", icon: <MessagesSquareIcon /> },
   ];
   return (
     <Page title="Settings" tabs={tabs} tab={tab} onTab={setTab}>
-      <div className="mx-auto max-w-4xl p-6">{!s ? <Loading /> : tab === "general" ? <General s={s} /> : tab === "ai" ? <Ai s={s} /> : tab === "powerbi" ? <PowerBi s={s} /> : tab === "teams" ? <Teams /> : <Confluence s={s} />}</div>
+      <div className="mx-auto max-w-4xl p-6">{!s ? <Loading /> : tab === "general" ? <General s={s} /> : tab === "ai" ? <Ai s={s} /> : tab === "powerbi" ? <PowerBi s={s} /> : <Confluence s={s} />}</div>
     </Page>
   );
 }

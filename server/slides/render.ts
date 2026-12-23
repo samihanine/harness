@@ -2,7 +2,8 @@
  * A presentation (templates × markdown content, shared/slides.ts) drawn on the server: pictures of its slides
  * and its PDF from the same HTML as the app (the headless browser: a second, no Microsoft call), and its
  * PowerPoint with native, editable shapes and texts (pptxgenjs). Pictures come from a public link, the template's
- * files (asset:…) or the app's files (file:…); a Power BI view is a picture of the report taken now.
+ * files (asset:…) or the app's files (file:…); a Power BI view is a picture of the report taken now, and in the PowerPoint the live report over it
+ * (live.ts).
  */
 import { readFile } from "node:fs/promises";
 import { projectRow, resolvePath } from "../projects";
@@ -14,6 +15,7 @@ import { readStoredFile } from "../files";
 import { staticFile } from "../static";
 import { resolveReport } from "../pbi/resolve";
 import { layoutMedia } from "../presenter/deck";
+import { liveName, liveViews, MAX_LIVE, withLive, type LiveView } from "./live";
 import { zonesOf } from "./zones";
 
 type Bytes = { data: Uint8Array; mime: string };
@@ -214,7 +216,9 @@ function textOptions(s: TextStyle) {
   return { fontFace: s.font ?? "Futura Bk BT", fontSize: s.size ?? 16, color: hex(s.color), bold: s.bold, italic: s.italic, underline: s.underline ? { style: "sng" } : undefined, rotate: s.rotate, align: s.align ?? "left", valign: s.valign ?? "top", charSpacing: s.spacing, margin: 0, lineSpacingMultiple: s.lineHeight ?? 1.1 };
 }
 
-export async function deckPptx(markdown: string, templates: Template[], title = "Presentation"): Promise<Buffer> {
+/** `live`: the Power BI views as Power BI's add-in (else pictures only). */
+export async function deckPptx(markdown: string, templates: Template[], title = "Presentation", { live = true } = {}): Promise<Buffer> {
+  const addins: LiveView[] = [];
   const pptx = new PptxGenJS();
   pptx.defineLayout({ name: "WIDE", width: SLIDE.w, height: SLIDE.h });
   pptx.layout = "WIDE";
@@ -257,11 +261,23 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
         let png: Buffer;
         try { png = await powerbiPicture(d.url, d.region); }
         catch (e) { throw new Error(`Could not capture Power BI for the presentation: ${e instanceof Error ? e.message : String(e)}`); }
-        slide.addImage({ data: `data:image/png;base64,${png.toString("base64")}`, ...box, sizing: { type: "contain", w: box.w, h: box.h }, hyperlink: { url: d.url } });
+        const picture = { sizing: { type: "contain" as const, w: box.w, h: box.h }, hyperlink: { url: d.url } };
+        // A view that cannot be live stays a picture (its report not in the library, too many visuals).
+        const views = live ? await liveViews(d.url, d.region).catch(() => []) : [];
+        const fits = addins.length + views.length <= MAX_LIVE ? views : [];
+        const whole = fits.length === 1 && !fits[0].region;
+        slide.addImage({ data: `data:image/png;base64,${png.toString("base64")}`, ...box, ...picture, ...(whole && { objectName: liveName(addins.length) }) });
+        if (whole) addins.push(fits[0]);
+        else
+          for (const v of fits) {
+            const part = await powerbiPicture(d.url, v.region);
+            slide.addImage({ data: `data:image/png;base64,${part.toString("base64")}`, x: box.x + v.at.x * box.w, y: box.y + v.at.y * box.h, w: v.at.w * box.w, h: v.at.h * box.h, hyperlink: { url: d.url }, objectName: liveName(addins.length) });
+            addins.push(v);
+          }
       }
     }
     if (c.notes) slide.addNotes(c.notes);
   }
-  return (await pptx.write({ outputType: "nodebuffer" })) as Buffer;
+  return withLive((await pptx.write({ outputType: "nodebuffer" })) as Buffer, addins);
 }
 

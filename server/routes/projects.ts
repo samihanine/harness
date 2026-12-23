@@ -18,11 +18,12 @@ import { partsOf } from "../folders/store";
 import { isLegacy, legacyToPbir } from "../pbi/legacy";
 import { READABLE, toMarkdown } from "../library/markdown";
 import { projectDeck } from "../presenter/deck";
-import { browseFolders, cleanPath, createProject, freeName, listProjects, projectRow, removeProject, resolvePath, tree, type ProjectRow } from "../projects";
+import { browseFolders, cleanPath, createProject, freeName, inProject, listProjects, projectRow, removeProject, resolvePath, tree, type ProjectRow } from "../projects";
 import { createDocument, documentFiles, documentPath, exportDocument, type ExportFormat, type NewDocument } from "../projects/documents";
 import { openInSystem, pickFolder } from "../projects/system";
 import { revisions, tracked, undoRevision } from "../projects/versions";
 import { readTrainer, trainerReport } from "../trainer/view";
+import { reloadMessengers } from "../teams/bot";
 import { loadBook, sheetView } from "../workbook/engine";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -84,19 +85,26 @@ export async function projectRoutes(req: Request, url: URL): Promise<Response | 
   if (!what) {
     if (m === "GET") return json({ ...project, missing: !existsSync(project.path) });
     if (m === "PATCH") {
-      const b = (await req.json()) as Partial<Pick<ProjectRow, "name" | "instructions" | "favorites" | "pinned">>;
-      for (const k of ["name", "instructions", "favorites", "pinned"] as const) if (k in b) run(`UPDATE project SET ${k} = ? WHERE id = ?`, k === "pinned" ? (b[k] ? 1 : 0) : k === "name" ? String(b[k] ?? "").trim().slice(0, 120) || project.name : (b[k] ?? null), project.id);
+      const b = (await req.json()) as Partial<Pick<ProjectRow, "name" | "instructions" | "favorites" | "excluded" | "commands" | "pinned">>;
+      for (const k of ["name", "instructions", "favorites", "excluded", "commands", "pinned"] as const) if (k in b) run(`UPDATE project SET ${k} = ? WHERE id = ?`, k === "pinned" || k === "commands" ? (b[k] ? 1 : 0) : k === "name" ? String(b[k] ?? "").trim().slice(0, 120) || project.name : (b[k] ?? null), project.id);
       return json(projectRow(project.id));
     }
-    if (m === "DELETE") return (await removeProject(project.id), json({ ok: true }));
+    if (m === "DELETE") {
+      await removeProject(project.id);
+      await reloadMessengers();
+      return json({ ok: true });
+    }
     return undefined;
   }
   if (!existsSync(project.path)) throw bad(`The project's folder is no longer there: ${project.path}`, 404);
-  const path = cleanPath(url.searchParams.get("path") ?? "");
+  const path = inProject(project, url.searchParams.get("path") ?? "");
+  const num = (name: string) => Number(url.searchParams.get(name)) || undefined;
   const need = () => path || (() => { throw bad("No path."); })();
   const change = <T>(label: string, paths: string[], fn: () => Promise<T>) => tracked(project, { label, paths }, fn);
 
   if (what === "tree" && m === "GET") return json(await screenTree(project, path));
+  // Where a tab's file is: its path as the tree has it, none when it is gone.
+  if (what === "where" && m === "GET") return json({ path: path && existsSync(resolvePath(project, path)) ? path : null });
   if (what === "file") {
     if (m === "GET") return serve(project, need(), url.searchParams.has("download"));
     if (m === "PUT") {
@@ -156,7 +164,7 @@ export async function projectRoutes(req: Request, url: URL): Promise<Response | 
   if (what === "versions" && m === "GET") return json(revisions(project.id, 100));
   if (what === "undo" && m === "POST") return json(await undoRevision(project, (await req.json()) as { revision?: number }));
   if (what === "export" && m === "GET") {
-    const e = await exportDocument(project, need(), (url.searchParams.get("format") ?? undefined) as ExportFormat | undefined);
+    const e = await exportDocument(project, need(), (url.searchParams.get("format") ?? undefined) as ExportFormat | undefined, url.searchParams.get("views") === "pictures" ? "pictures" : "live");
     return new Response(e.data as unknown as BodyInit, { headers: { "Content-Type": e.type, "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(e.name)}`, "Cache-Control": "no-store" } });
   }
   // A Word, PowerPoint, old Excel… file as markdown (to look at).
@@ -164,11 +172,11 @@ export async function projectRoutes(req: Request, url: URL): Promise<Response | 
     if (!READABLE.test(need())) throw bad("This file cannot be shown.", 415);
     return new Response(await toMarkdown(path, new Uint8Array(await readFile(resolvePath(project, path)))), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store" } });
   }
-  if (what === "sheet" && m === "GET") return json(sheetView(await loadBook(resolvePath(project, need())), url.searchParams.get("sheet") ?? undefined));
+  if (what === "sheet" && m === "GET") return json(sheetView(await loadBook(resolvePath(project, need())), url.searchParams.get("sheet") ?? undefined, { row: num("row"), column: num("column") }));
   if (what === "table" && m === "GET") {
     const t = await fileTables(project, [need()]);
-    const q = t.db.query("SELECT * FROM data LIMIT 1000");
-    return json({ columns: t.tables[0].columns, rows: q.values(), total: t.tables[0].rows });
+    const at = Math.max(0, Math.floor(num("at") ?? 0));
+    return json({ columns: t.tables[0].columns, rows: t.db.query("SELECT * FROM data LIMIT 1000 OFFSET ?").values(at), at, total: t.tables[0].rows });
   }
   if (what === "deck" && m === "GET") return json(await projectDeck(project, need()));
   if (what === "query" && m === "POST") {

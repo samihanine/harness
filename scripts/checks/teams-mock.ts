@@ -3,7 +3,9 @@
  * people talking among themselves (no answer), its own message never answered. Needs the AI and a Power BI sign-in
  * (the model below must be readable).  bun scripts/checks/teams-mock.ts
  */
-import { readdir } from "node:fs/promises";
+import { mkdtemp, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { folderOfMessenger } from "@server/projects";
 import { useTeamsApi, type TeamsMessage } from "@server/teams/api";
 import { createTeams, teamsTick, updateTeams } from "@server/teams/bot";
@@ -18,8 +20,8 @@ const MODEL = "eda77871-2401-4255-ba6c-2fc3c66902a1";
 const { settings } = await import("@server/settings");
 if (process.env.HUB_PROVIDER) (await settings()).ai.provider = process.env.HUB_PROVIDER as never;
 if (process.env.HUB_MODEL) (await settings()).ai.model = process.env.HUB_MODEL;
-const datasetId = row<{ id: number }>("SELECT id FROM dataset WHERE pbi_id = ?", MODEL)?.id
-  ?? Number(run("INSERT INTO dataset (name, pbi_id, description, owner_id) VALUES ('Revenue Opportunities', ?, 'Le pipeline commercial.', ?)", MODEL, userId).lastInsertRowid);
+if (!row("SELECT id FROM dataset WHERE pbi_id = ?", MODEL))
+  run("INSERT INTO dataset (name, pbi_id, description, owner_id) VALUES ('Revenue Opportunities', ?, 'Le pipeline commercial.', ?)", MODEL, userId);
 const messages: TeamsMessage[] = [];
 const sent: string[] = [];
 let n = 0;
@@ -36,8 +38,9 @@ useTeamsApi({
     return String(n);
   },
 });
-const { id } = await asUser(userId, () => createTeams(userId));
-await updateTeams({ enabled: true, chats: [{ id: "chat-1", name: "Équipe ventes" }], name: "Assistant", capabilities: { dax: true, gif: true, excel: true, powerpoint: false, powerbi: false }, datasetIds: [datasetId], mode: "relevant" }, id, userId);
+const project = run("INSERT INTO project (name, path, kind, owner_id) VALUES ('Teams check', ?, 'project', ?)", await mkdtemp(join(tmpdir(), "teams-check-")), userId).lastInsertRowid;
+const { id } = await createTeams(userId, Number(project));
+await updateTeams({ chats: [{ id: "chat-1", name: "Équipe ventes", enabled: true }], name: "Assistant", capabilities: { dax: true, gif: true, excel: true, powerpoint: false, powerbi: false, files: false }, mode: "relevant" }, id, userId);
 const turn = async (who: string, text: string) => {
   say(who, text);
   const before = sent.length;
@@ -54,5 +57,6 @@ try {
   console.log(`\n${sent.length} answers in all (its own messages never answered).`);
 } finally {
   run("DELETE FROM messenger WHERE id = ?", id);
+  run("DELETE FROM project WHERE id = ?", project);
   await closeBrowser();
 }

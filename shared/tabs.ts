@@ -22,5 +22,7 @@ export function closeTab(v: Viewer, path: string): Viewer {
 /** Tabs that follow a renamed or moved file (or folder). */
 export const movedTabs = (v: Viewer, from: string, to: string): Viewer => {
   const move = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
-  return { tabs: v.tabs.map((t) => ({ ...t, path: move(t.path) })), active: v.active && move(v.active) };
+  // Never two tabs of the same file.
+  const tabs = v.tabs.map((t) => ({ ...t, path: move(t.path) }));
+  return { tabs: tabs.filter((t, i) => tabs.findIndex((x) => x.path === t.path) === i), active: v.active && move(v.active) };
 };

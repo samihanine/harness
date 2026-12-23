@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { checkMdx, columnsNamed, components, sameColumn, type QueryData } from "@shared/mdx";
-import { cleanPath, resolvePath } from "@server/projects";
+import { inProject, resolvePath } from "@server/projects";
 import { fileTables, selectOnly } from "@server/analysis/files";
 import { queryData } from "@server/analysis/compute";
 import { tool } from "../tool";
@@ -37,7 +37,7 @@ export const checkAnalysis = tool({
   description: "Compute every query of an .mdx analysis (or those named) as the user sees them: first rows, totals, errors, and components naming a column their query does not have. Always call it after writing an analysis, and read the figures before commenting on them.",
   args: z.object({ path: z.string(), queries: z.array(z.string()).optional(), rows: z.number().int().min(1).max(200).optional().describe("Rows shown per query (default 12).") }),
   async run(a, ctx) {
-    const path = cleanPath(a.path);
+    const path = inProject(ctx.project, a.path);
     const { nodes, queries, errors } = checkMdx((await readFile(resolvePath(ctx.project, path), "utf8")).replace(/^\uFEFF/, ""));
     const wanted = a.queries?.length ? queries.filter((q) => a.queries!.includes(q.name)) : queries;
     ctx.status("Computing the queries…");

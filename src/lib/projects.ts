@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import type { TreeEntry } from "@shared/files";
 import { errorText, get } from "./api";
 
-export type Project = { id: number; name: string; path: string; kind: "project" | "scratch" | "teams"; managed: number; instructions: string | null; favorites: string | null; pinned: number; conversations?: number; missing?: boolean };
+export type Project = { id: number; name: string; path: string; kind: "project" | "scratch" | "teams"; managed: number; instructions: string | null; favorites: string | null; excluded: string | null; commands: number; pinned: number; conversations?: number; missing?: boolean };
 
 /* ------------------------------------------ Changes ------------------------------------------ */
 

@@ -12,7 +12,7 @@ import { Pptx } from "@server/pptx/ooxml";
 import { slidePictures as pptxPictures } from "@server/pptx/render";
 import { slidePictures } from "@server/slides/render";
 import { layoutTemplate, ownLayouts, projectDeck } from "@server/presenter/deck";
-import { cleanPath, resolvePath } from "@server/projects";
+import { inProject, resolvePath } from "@server/projects";
 import { changing } from "../files/common";
 import { bytesOf } from "../files/files";
 import { base64, tool, type ToolContext } from "../tool";
@@ -20,8 +20,8 @@ import { base64, tool, type ToolContext } from "../tool";
 /** How long a picture of slides waits for its Power BI views (each new filter set loads its page again). */
 const POWERBI_WAIT = 25_000;
 
-const presenter = (path: string) => {
-  const p = cleanPath(path);
+const presenter = (ctx: ToolContext, path: string) => {
+  const p = inProject(ctx.project, path);
   if (kindOf(p) !== "presenter") throw new Error(`${p} is not a -presenter.md file.`);
   return p;
 };
@@ -40,14 +40,14 @@ export const getSlideScreenshot = tool({
     if (a.layout_id || a.layout) {
       let t = a.layout_id ? visibleLayout(ctx, a.layout_id) : undefined;
       if (!t) {
-        const { layouts, errors } = await ownLayouts(ctx.project, presenter(a.path ?? ""));
+        const { layouts, errors } = await ownLayouts(ctx.project, presenter(ctx, a.path ?? ""));
         t = layouts.find((l) => l.id === a.layout!.replace(/\.json$/i, ""));
         if (!t) throw new Error(`No layout "${a.layout}" (${layouts.map((l) => l.id).join(", ") || "none"}).${errors.length ? ` ${errors.join(" | ")}` : ""}`);
       }
       const { pictures } = await slidePictures(exampleFor(t).replace(/^---\n/, ""), [t], [1]);
       return { text: `Layout "${t.name}" with its example.`, images: pictures.map((p) => ({ mediaType: "image/png", data: base64(p) })) };
     }
-    const path = presenter(a.path ?? "");
+    const path = presenter(ctx, a.path ?? "");
     const deck = await projectDeck(ctx.project, path);
     const wanted = a.slides?.length ? a.slides : Array.from({ length: Math.min(8, deck.count) }, (_, i) => i + 1);
     const missing = wanted.filter((n) => n > deck.count);
@@ -66,7 +66,7 @@ export const copyLayout = tool({
   args: z.object({ path: z.string().describe("The -presenter.md file."), layouts: z.array(z.object({ id: z.number().int(), name: z.string().regex(/^[\w-]+$/).optional().describe("Its file name (default: the layout's key).") })).min(1).max(12) }),
   changes: true,
   async run(a, ctx) {
-    const dir = layoutFolder(presenter(a.path));
+    const dir = layoutFolder(presenter(ctx, a.path));
     const files = a.layouts.map((l) => {
       const { id, favorite: _f, builtin: _b, ...t } = visibleLayout(ctx, l.id);
       return { path: `${dir}/${l.name ?? id}.json`, t: { ...t, name: l.name ?? t.name }, slots: templateSlots({ id, ...t }) };
@@ -86,7 +86,7 @@ export const readPowerPoint = tool({
   changes: true,
   args: z.object({ path: z.string().describe("The .pptx."), slides: z.array(z.number().int().min(1)).max(8).optional() }),
   async run(a, ctx) {
-    const path = cleanPath(a.path);
+    const path = inProject(ctx.project, a.path);
     const data = await bytesOf(ctx, path);
     const pptx = await Pptx.load(data);
     const all = await pptx.structure();

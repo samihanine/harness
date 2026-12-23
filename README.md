@@ -6,12 +6,13 @@ version.
 
 - **Report view** (`Sales-trainer.json`): a Power BI report with its page, slicers and filters.
 - **Report to build** (`Sales.Report/`): a Power BI project's report, changed from a sentence, a screenshot or references.
-- **Presentation** (`Review-presenter.md`, layouts in `Review-layout/`): editable PowerPoint and PDF exports, live Power BI views.
+- **Presentation** (`Review-presenter.md`, layouts in `Review-layout/`): editable PowerPoint and PDF exports, Power BI views kept live in PowerPoint (Power BI's add-in) or as pictures.
 - **Excel and CSV** (`Budget.xlsx`, `data.csv`): changed with charts and pivot tables kept.
 - **Analysis** (`Revenue.mdx`): key figures, tables, pivots and charts computed again at each opening; exported to an
   Excel workbook connected to Power BI.
 - **Library**: models, reports, SharePoint and Confluence documents, layouts, for every project.
-- **Teams assistants** (Settings): each with its chat, documents, models and folder.
+- **Project settings**: general instructions, terminal commands (off by default), what of the Library it may use, and the
+  Teams chats linked to it: shown in the project, read only, answered by the assistant where answers are on.
 
 ## Run
 
@@ -36,6 +37,6 @@ work and the public models, reports and layouts.
 
 The schema is `server/db/schema.ts`; after changing it, `bun run db:generate` writes the migration (run at start).
 
-Each Teams assistant watches one Teams chat while the server is running and sends messages as its owner, with its name as
-a signature. To attach a file, it uploads a copy to `Assistant attachments` in OneDrive and shares it with the
+A project's Teams assistant watches the linked chats whose answers are on, while the server is running, and sends messages
+as its owner, with its name as a signature. To attach a file, it uploads a copy to `Assistant attachments` in OneDrive and shares it with the
 chat's members; if that cannot be verified, it does not send the file.

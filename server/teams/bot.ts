@@ -4,19 +4,21 @@
  * them. It answers when they concern it (its documents, its data, an earlier question, its name) — or says
  * nothing (NO_REPLY). Its answers are sent as the user, signed with its name, short (a chat), with data tables
  * and the mascot's GIFs. It never answers its own messages (their ids are kept), but may answer the user's.
- * Its settings are rows (messenger, messenger_chat, messenger_item: changed in the app or in SQL, `reloadMessengers`);
+ * It belongs to a project (its instructions, its Library items; set up in the project's settings). Its settings are
+ * rows (messenger, messenger_chat: changed in the app or in SQL, `reloadMessengers`); each chat is answered or not;
  * what happened (log, messages sent, reading state) is kept in .local/teams.json. It runs as its owner.
  */
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChatEvent, FileRef } from "@shared/types";
 import { saveFile } from "../files";
-import { DEFAULT_MESSENGER, type MessengerConfig } from "@shared/messenger";
+import { DEFAULT_MESSENGER, type ChatMessage, type LinkedChat, type MessengerConfig } from "@shared/messenger";
 import { z } from "zod";
 import { markdownHtml } from "./html";
 import { DATA_DIR } from "../settings";
 import { asUser, row, rows, run, sqlite } from "../db";
 import { forgetConversation, runChat } from "../agent/run";
+import { folderOfMessenger, projectRow } from "../projects";
 import { chatIdOf, chatName, messageText, renewGifLinks, teamsApi, type ReplyRef, type TeamsMessage } from "./api";
 import { mascotGif } from "./gifs";
 import { attachmentData, capabilityOf, type AttachmentData, type AttachmentRequest } from "./documents";
@@ -45,12 +47,11 @@ const sameAttachment = (a: AttachmentRequest, b: AttachmentRequest) => a.project
 const FILE = join(DATA_DIR, "teams.json");
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const patchSchema = z.object({
-  enabled: z.boolean().optional(), chats: z.array(z.object({ id: z.string().min(1), name: z.string().optional() }).strict()).max(50).optional(),
+  enabled: z.boolean().optional(), chats: z.array(z.object({ id: z.string().min(1), name: z.string().optional(), enabled: z.boolean().optional() }).strict()).max(50).optional(),
   name: z.string().trim().min(1).max(100).optional(), description: z.string().optional(), instructions: z.string().optional(),
-  resourceIds: z.array(z.number().int()).optional(), reportIds: z.array(z.number().int()).optional(), datasetIds: z.array(z.number().int()).optional(),
   maxPerHour: z.number().int().min(1).max(1000).optional(), checkSeconds: z.number().int().min(2).max(3600).optional(),
   mode: z.enum(["relevant", "all", "mentions"]).optional(), audience: z.enum(["all", "self"]).optional(),
-  capabilities: z.object({ dax: z.boolean(), gif: z.boolean(), excel: z.boolean(), powerpoint: z.boolean(), powerbi: z.boolean() }).optional(),
+  capabilities: z.object({ dax: z.boolean(), gif: z.boolean(), excel: z.boolean(), powerpoint: z.boolean(), powerbi: z.boolean(), files: z.boolean() }).optional(),
 }).strict();
 
 function makeBot(id: string, ownerId: number, initialConfig: TeamsConfig, initialState: Partial<State> = {}) {
@@ -71,7 +72,7 @@ const persist = persistAll;
 async function status() {
   const used = state.replies.filter((t) => Date.now() - t < 3600_000);
   return {
-    id, config,
+    id, config, projectId: row<{ project_id: number | null }>("SELECT project_id FROM messenger WHERE id = ?", Number(id))?.project_id ?? undefined,
     log: state.log.slice(-40).reverse(),
     status: state.status,
     lastMessage: state.lastMessage,
@@ -103,6 +104,7 @@ async function update(patch: Partial<TeamsConfig>) {
 /** Takes the settings the rows now hold (changed here, in the app or by SQL). */
 async function adopt(next: TeamsConfig, enabling?: boolean) {
   const before = config.chats.map((c) => c.id);
+  const answered = new Set(config.chats.filter((c) => c.enabled).map((c) => c.id));
   if (JSON.stringify(next) === JSON.stringify(config) && !enabling) return status();
   for (const c of before) forgetConversation(`teams:${id}:${c}`);
   const patch = { enabled: enabling ?? (next.enabled && !config.enabled) };
@@ -112,9 +114,11 @@ async function adopt(next: TeamsConfig, enabling?: boolean) {
   for (const c of before) if (!config.chats.some((x) => x.id === c)) (delete state.chats[c], errors.delete(c));
   for (const c of config.chats) {
     if (!before.includes(c.id)) state.chats[c.id] = { lastTime: now, seen: [] };
+    // Answers turned on: to the messages from now on, not to those sent meanwhile.
+    else if (c.enabled && !answered.has(c.id)) state.chats[c.id] = { lastTime: now, seen: [] };
     else if (patch.enabled && !state.chats[c.id]?.lastTime) state.chats[c.id] = { ...state.chats[c.id], lastTime: now };
   }
-  state.status = config.enabled ? (config.chats.length ? "watching" : "choose a chat") : "off";
+  state.status = config.chats.some((c) => c.enabled) ? "watching" : "off";
   await persist();
   return status();
 }
@@ -141,24 +145,36 @@ async function setChat(link: string) {
     throw e;
   }
   const chatKey = chat.id ?? id;
-  return update({ chats: [...config.chats.filter((c) => c.id !== chatKey), { id: chatKey, name: chatName(chat) }] });
+  // Answers start off: the user turns them on (they are sent in their name).
+  const known = config.chats.find((c) => c.id === chatKey);
+  return update({ chats: [...config.chats.filter((c) => c.id !== chatKey), { id: chatKey, name: chatName(chat), enabled: known?.enabled ?? false }] });
 }
 
-/** The latest messages of one of the watched chats (the first one by default). */
-async function messages(chatId = config.chats[0]?.id) {
-  if (!chatId) return [];
-  if (!config.chats.some((c) => c.id === chatId)) throw new Error("This chat is not watched by this assistant.");
+/** Teams' own HTML of a message and what goes with it, for the conversation shown in the app (the latest, or those before a time). */
+async function messages(chatId: string, before?: string): Promise<ChatMessage[]> {
+  if (!config.chats.some((c) => c.id === chatId)) throw new Error("This chat is not linked to this assistant.");
   const api = teamsApi();
-  const [me, list] = await Promise.all([signedIn(api), api.messages(chatId, 20)]);
+  const [me, list] = await Promise.all([signedIn(api), api.messages(chatId, 50, undefined, before)]);
   return list
     .filter((m) => m.messageType === "message" && !m.deletedDateTime)
-    .map((m) => ({
-      id: m.id,
-      at: m.createdDateTime,
-      from: m.from?.user?.displayName ?? (m.from as { application?: { displayName?: string } } | null | undefined)?.application?.displayName ?? "",
-      mine: m.from?.user?.id === me.id,
-      text: messageText(m) || (m.attachments?.length ? m.attachments.map((x) => `📎 ${x.name || x.contentType}`).join("\n") : ""),
-    }));
+    .sort((a, b) => a.createdDateTime.localeCompare(b.createdDateTime) || a.id.localeCompare(b.id))
+    .map((m) => {
+      const quoted = m.attachments?.find((a) => a.contentType === "messageReference");
+      let quote: ChatMessage["quote"];
+      try {
+        const q = quoted?.content ? (JSON.parse(quoted.content) as { messagePreview?: string; messageSender?: { user?: { displayName?: string }; application?: { displayName?: string } } }) : undefined;
+        if (q) quote = { from: q.messageSender?.user?.displayName ?? q.messageSender?.application?.displayName ?? "", text: q.messagePreview ?? "" };
+      } catch {}
+      const mine = m.from?.user?.id === me.id;
+      return {
+        id: m.id, at: m.createdDateTime, mine, quote,
+        from: m.from?.user?.displayName ?? m.from?.application?.displayName ?? "",
+        assistant: mine && (state.sent.includes(m.id) || /^🤖\s/.test(messageText(m))),
+        html: m.body.contentType === "html" ? m.body.content : escapeHtml(m.body.content).replace(/\n/g, "<br>"),
+        edited: !!m.lastEditedDateTime || undefined,
+        files: (m.attachments ?? []).filter((a) => a.name && a.contentType !== "messageReference").map((a) => ({ name: a.name!, url: a.contentUrl?.startsWith("https://") ? a.contentUrl : undefined })),
+      };
+    });
 }
 
 /* ----------------------------------- Loop ----------------------------------- */
@@ -174,7 +190,7 @@ const line = (m: TeamsMessage, bot: string) => {
 /** One look at every watched chat, all at once (they share the assistant's hourly limit): nothing new (one light call each), or the new messages handled. A chat still being answered is not looked at again, and does not hold the others back. */
 async function tick(only?: Set<string>) {
   if (!config.enabled) return;
-  await Promise.all([...config.chats].filter((c) => !busyChats.has(c.id) && (!only || only.has(c.id))).map(async (chat) => {
+  await Promise.all([...config.chats].filter((c) => c.enabled && !busyChats.has(c.id) && (!only || only.has(c.id))).map(async (chat) => {
     busyChats.add(chat.id);
     try {
       const error = await tickChat(chat.id, chat.name ?? chat.id);
@@ -260,7 +276,7 @@ async function respond(fresh: TeamsMessage[], recent: TeamsMessage[], chatId: st
 async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chatId: string, chatLabel: string, cs: ChatState, slot: { at?: number; used: boolean }) {
   const api = teamsApi();
   const startingConfig = JSON.stringify(config);
-  const watched = () => config.enabled && config.chats.some((c) => c.id === chatId) && state.chats[chatId] === cs && bots.has(id) && JSON.stringify(config) === startingConfig;
+  const watched = () => config.enabled && config.chats.some((c) => c.id === chatId && c.enabled) && state.chats[chatId] === cs && bots.has(id) && JSON.stringify(config) === startingConfig;
   const text = fresh.map((m) => messageText(m)).join(" ");
   const started = Date.now();
   const entry: TeamsLog = { at: new Date().toISOString(), chat: chatLabel, from: [...new Set(fresh.map((m) => m.from?.user?.displayName ?? "?"))].join(", "), text: text.slice(0, 500) };
@@ -289,8 +305,6 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
   }
   slot.at = Date.now();
   state.replies.push(slot.at);
-  // What it works with: the library's reports, models and documents chosen (read with SQL; the documents read by parts).
-  const inspirations = [...config.reportIds.map((i) => ({ kind: "report" as const, id: i })), ...config.datasetIds.map((i) => ({ kind: "dataset" as const, id: i }))];
   const before = recent.filter((m) => !fresh.includes(m)).slice(-15);
   // An earlier answer that never reached the chat: said to the assistant (its conversation still holds that turn,
   // it must not believe it was sent), and, for the same message, its documents are attached again whatever it does.
@@ -309,6 +323,8 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
     .filter(Boolean)
     .join("\n\n");
   let reply = "";
+  // What it said before using a tool ("I look at the model…"): not part of the message, unless nothing follows.
+  let said = "";
   let gif: string | undefined;
   // Drawn (or read from the cache) as soon as it is asked for, while the answer is still being written.
   let gifBytes: Promise<Uint8Array | Error> | undefined;
@@ -357,7 +373,7 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
   const emit = (e: ChatEvent) => {
     if (e.type === "text") (reply += e.text), progress(TYPING);
     else if (e.type === "effect" && e.name === "gif") ((gif = String(e.data)), (entry.gifAsked = gif), (gifBytes = mascotGif(gif).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))));
-    else if (e.type === "tool" && e.status === "running") progress(labelOfTool(e.name));
+    else if (e.type === "tool" && e.status === "running") (reply.trim() && (said = reply), (reply = ""), progress(labelOfTool(e.name)));
     else if (e.type === "tool") {
       (entry.trace ??= []).push({ tool: e.name, args: e.args, status: e.status, result: e.result?.slice(0, 1500), ms: e.ms });
       progress(THINKING);
@@ -378,12 +394,13 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
   }
   let given = false;
   const picturesOnce = () => (given || !pictures.length ? undefined : ((given = true), pictures));
-  const ask = (text: string) => runChat({ conversationId: `teams:${id}:${chatId}`, screen: "teams", message: text, files: picturesOnce(), scope: { teams: { messengerId: Number(id), chat: chatLabel, chatId }, inspirations, resources: config.resourceIds } }, emit, new AbortController().signal);
+  const ask = (text: string) => runChat({ conversationId: `teams:${id}:${chatId}`, screen: "teams", message: text, files: picturesOnce(), scope: { teams: { messengerId: Number(id), chat: chatLabel, chatId } } }, emit, new AbortController().signal);
   let delivered = false;
   try {
     await ask(message);
     if (entry.error) throw new Error(entry.error);
     // An answer announcing a file that no attach_document of this answer sends: asked once to send it, or to say so.
+    if (!reply.trim()) reply = said;
     if (!attachments.length && CLAIMS_FILE.test(reply) && (config.capabilities.excel || config.capabilities.powerpoint || config.capabilities.powerbi)) {
       (entry.notes ??= []).push("The answer announced a file without attaching one: asked to attach it");
       entry.rawReply = reply.slice(0, 2000);
@@ -473,6 +490,8 @@ async function prepareAnswer(fresh: TeamsMessage[], recent: TeamsMessage[], chat
 }
 return {
   status, history, resetLimit, update, adopt, setChat, removeChat, messages, ownerId,
+  /** What the sidebar says of a chat. */
+  chat: (chatId: string) => ({ answering: answeringChats.has(chatId), error: errors.get(chatId) }),
   tick: (only?: Set<string>) => asUser(ownerId, () => tick(only)),
   data: () => ({ id, config, state: { ...state, sent: state.sent.slice(-300), log: state.log.slice(-60) } }),
   sent: (messageId: string) => state.sent.includes(messageId),
@@ -482,8 +501,9 @@ return {
     if (now < pausedUntil) return;
     const every = Math.max(2, config.checkSeconds || 8) * 1000;
     // Each chat has its own turn, the first ones spread over the interval: three chats are not read in the same second.
-    config.chats.forEach((c, i) => { if (!nextDue.has(c.id)) nextDue.set(c.id, now + (i * every) / config.chats.length); });
-    const due = config.chats.filter((c) => (nextDue.get(c.id) ?? 0) <= now && !busyChats.has(c.id));
+    const on = config.chats.filter((c) => c.enabled);
+    on.forEach((c, i) => { if (!nextDue.has(c.id)) nextDue.set(c.id, now + (i * every) / on.length); });
+    const due = on.filter((c) => (nextDue.get(c.id) ?? 0) <= now && !busyChats.has(c.id));
     if (!due.length) return;
     for (const c of due) nextDue.set(c.id, now + every - 500);
     void asUser(ownerId, () => tick(new Set(due.map((c) => c.id))));
@@ -522,21 +542,18 @@ let pause = 0;
 
 /* --------------------------------- Settings in rows --------------------------------- */
 
-type MessengerRow = { id: number; owner_id: number; name: string; description: string | null; instructions: string | null; enabled: number; mode: TeamsConfig["mode"]; audience: TeamsConfig["audience"]; max_per_hour: number; check_seconds: number; can_dax: number; can_gif: number; can_excel: number; can_powerpoint: number; can_powerbi: number };
+type MessengerRow = { id: number; owner_id: number; name: string; description: string | null; instructions: string | null; enabled: number; mode: TeamsConfig["mode"]; audience: TeamsConfig["audience"]; max_per_hour: number; check_seconds: number; can_dax: number; can_gif: number; can_excel: number; can_powerpoint: number; can_powerbi: number; can_files: number };
 
 /** An assistant's settings from its rows (undefined when it no longer exists). */
 export function readConfig(id: number): TeamsConfig | undefined {
   const m = row<MessengerRow>("SELECT * FROM messenger WHERE id = ?", id);
   if (!m) return undefined;
-  const items = rows<{ kind: string; item_id: number }>("SELECT kind, item_id FROM messenger_item WHERE messenger_id = ? ORDER BY rowid", id);
-  const of = (kind: string) => items.filter((i) => i.kind === kind).map((i) => i.item_id);
   return {
     ...DEFAULT_MESSENGER,
     enabled: !!m.enabled, name: m.name, description: m.description ?? "", instructions: m.instructions ?? "",
-    chats: rows<{ chat_id: string; name: string | null }>("SELECT chat_id, name FROM messenger_chat WHERE messenger_id = ? ORDER BY id", id).map((c) => ({ id: c.chat_id, name: c.name ?? undefined })),
-    resourceIds: of("resource"), reportIds: of("report"), datasetIds: of("dataset"),
+    chats: rows<{ chat_id: string; name: string | null; enabled: number }>("SELECT chat_id, name, enabled FROM messenger_chat WHERE messenger_id = ? ORDER BY id", id).map((c) => ({ id: c.chat_id, name: c.name ?? undefined, enabled: !!c.enabled })),
     maxPerHour: m.max_per_hour, checkSeconds: m.check_seconds, mode: m.mode, audience: m.audience,
-    capabilities: { dax: !!m.can_dax, gif: !!m.can_gif, excel: !!m.can_excel, powerpoint: !!m.can_powerpoint, powerbi: !!m.can_powerbi },
+    capabilities: { dax: !!m.can_dax, gif: !!m.can_gif, excel: !!m.can_excel, powerpoint: !!m.can_powerpoint, powerbi: !!m.can_powerbi, files: !!m.can_files },
   };
 }
 
@@ -544,13 +561,15 @@ export function readConfig(id: number): TeamsConfig | undefined {
 function writeConfig(id: number, c: TeamsConfig) {
   const b = (v: boolean) => (v ? 1 : 0);
   sqlite.transaction(() => {
-    run("UPDATE messenger SET name = ?, description = ?, instructions = ?, enabled = ?, mode = ?, audience = ?, max_per_hour = ?, check_seconds = ?, can_dax = ?, can_gif = ?, can_excel = ?, can_powerpoint = ?, can_powerbi = ? WHERE id = ?",
-      c.name, c.description, c.instructions, b(c.enabled), c.mode, c.audience, c.maxPerHour, c.checkSeconds, b(c.capabilities.dax), b(c.capabilities.gif), b(c.capabilities.excel), b(c.capabilities.powerpoint), b(c.capabilities.powerbi), id);
-    run("DELETE FROM messenger_chat WHERE messenger_id = ?", id);
-    for (const chat of c.chats) run("INSERT INTO messenger_chat (messenger_id, chat_id, name) VALUES (?, ?, ?)", id, chat.id, chat.name ?? null);
-    run("DELETE FROM messenger_item WHERE messenger_id = ?", id);
-    for (const [kind, ids] of [["resource", c.resourceIds], ["report", c.reportIds], ["dataset", c.datasetIds]] as const)
-      for (const i of new Set(ids)) run("INSERT INTO messenger_item (messenger_id, kind, item_id) VALUES (?, ?, ?)", id, kind, i);
+    run("UPDATE messenger SET name = ?, description = ?, instructions = ?, enabled = ?, mode = ?, audience = ?, max_per_hour = ?, check_seconds = ?, can_dax = ?, can_gif = ?, can_excel = ?, can_powerpoint = ?, can_powerbi = ?, can_files = ? WHERE id = ?",
+      c.name, c.description, c.instructions, b(c.enabled), c.mode, c.audience, c.maxPerHour, c.checkSeconds, b(c.capabilities.dax), b(c.capabilities.gif), b(c.capabilities.excel), b(c.capabilities.powerpoint), b(c.capabilities.powerbi), b(c.capabilities.files), id);
+    // The rows of the chats that stay keep their id (the address of the conversation in the app).
+    for (const x of rows<{ id: number; chat_id: string }>("SELECT id, chat_id FROM messenger_chat WHERE messenger_id = ?", id)) if (!c.chats.some((chat) => chat.id === x.chat_id)) run("DELETE FROM messenger_chat WHERE id = ?", x.id);
+    for (const chat of c.chats) {
+      const known = row<{ id: number }>("SELECT id FROM messenger_chat WHERE messenger_id = ? AND chat_id = ?", id, chat.id);
+      if (known) run("UPDATE messenger_chat SET name = ?, enabled = ? WHERE id = ?", chat.name ?? null, b(!!chat.enabled), known.id);
+      else run("INSERT INTO messenger_chat (messenger_id, chat_id, name, enabled) VALUES (?, ?, ?, ?)", id, chat.id, chat.name ?? null, b(!!chat.enabled));
+    }
   })();
 }
 
@@ -567,6 +586,8 @@ async function load() {
       savedAccount = saved.account;
       savedStates = saved.states ?? {};
     }
+    // Each belongs to a project: one of its own when it has none yet.
+    for (const m of rows<{ id: number; owner_id: number }>("SELECT id, owner_id FROM messenger WHERE project_id IS NULL AND owner_id IS NOT NULL")) await asUser(m.owner_id, () => folderOfMessenger(m.id));
     syncBots();
   })().catch((e) => { loading = undefined; throw e; });
   return loading;
@@ -624,12 +645,12 @@ async function bot(id: string | number, userId: number) {
   return b;
 }
 export async function listTeams(userId: number) { await load(); return Promise.all([...bots.values()].filter((b) => b.ownerId === userId).map((b) => b.status())); }
-export async function createTeams(userId: number) {
+/** The assistant of a project (made with its first linked chat; one per project). */
+export async function createTeams(userId: number, projectId: number) {
   await load();
-  const names = new Set(rows<{ name: string }>("SELECT name FROM messenger WHERE owner_id = ?", userId).map((m) => m.name.toLocaleLowerCase()));
-  let name = DEFAULT_MESSENGER.name;
-  for (let number = 2; names.has(name.toLocaleLowerCase()); number++) name = `${DEFAULT_MESSENGER.name} ${number}`;
-  const { id } = row<{ id: number }>("INSERT INTO messenger (owner_id, name, description) VALUES (?, ?, ?) RETURNING id", userId, name, DEFAULT_MESSENGER.description)!;
+  const project = asUser(userId, () => projectRow(projectId));
+  const known = row<{ id: number }>("SELECT id FROM messenger WHERE project_id = ?", project.id);
+  const id = known?.id ?? row<{ id: number }>("INSERT INTO messenger (owner_id, name, description, project_id, enabled) VALUES (?, ?, ?, ?, 1) RETURNING id", userId, DEFAULT_MESSENGER.name, DEFAULT_MESSENGER.description, project.id)!.id;
   syncBots();
   return bots.get(String(id))!.status();
 }
@@ -646,7 +667,36 @@ export const resetTeamsLimit = async (id: string | number, userId: number) => (a
 export const updateTeams = async (patch: Partial<TeamsConfig>, id: string | number, userId: number) => (await bot(id, userId)).update(patch);
 export const setTeamsChat = async (link: string, id: string | number, userId: number) => { const b = await bot(id, userId); return asUser(userId, () => b.setChat(link)); };
 export const removeTeamsChat = async (chat: string, id: string | number, userId: number) => (await bot(id, userId)).removeChat(chat);
-export const teamsMessages = async (id: string | number, userId: number, chatId?: string) => { const b = await bot(id, userId); return asUser(userId, () => b.messages(chatId)); };
+
+/* ------------------------------ The linked chats, as conversations of their project ------------------------------ */
+
+type ChatRow = { id: number; chat_id: string; name: string | null; enabled: number; messenger_id: number; project_id: number };
+const CHATS = "SELECT c.*, m.project_id FROM messenger_chat c JOIN messenger m ON m.id = c.messenger_id WHERE m.owner_id = ? AND m.project_id IS NOT NULL";
+function chatRow(id: number, userId: number) {
+  const c = row<ChatRow>(`${CHATS} AND c.id = ?`, userId, id);
+  if (!c) throw Object.assign(new Error("This Teams chat is no longer linked."), { status: 404 });
+  return c;
+}
+const linked = (c: ChatRow): LinkedChat => ({ id: c.id, messengerId: c.messenger_id, projectId: c.project_id, name: c.name ?? "Teams chat", enabled: !!c.enabled, ...(bots.get(String(c.messenger_id))?.chat(c.chat_id) ?? { answering: false }) });
+export async function linkedChats(userId: number) { await load(); return rows<ChatRow>(`${CHATS} ORDER BY c.id`, userId).map(linked); }
+/** A linked chat and its messages (the latest, or those before a time). */
+export async function linkedChat(id: number, userId: number, before?: string) {
+  const c = chatRow(id, userId);
+  const b = await bot(c.messenger_id, userId);
+  return { chat: linked(c), messages: await asUser(userId, () => b.messages(c.chat_id, before)) };
+}
+/** Turns the answers in a chat on or off. */
+export async function answerChat(id: number, userId: number, enabled: boolean) {
+  const c = chatRow(id, userId);
+  const b = await bot(c.messenger_id, userId);
+  await b.update({ chats: b.data().config.chats.map((x) => (x.id === c.chat_id ? { ...x, enabled } : x)) });
+  return linked(chatRow(id, userId));
+}
+/** A picture pasted in a message of a linked chat. */
+export async function chatPicture(id: number, userId: number, message: string, content: string) {
+  const c = chatRow(id, userId);
+  return asUser(userId, () => teamsApi().picture?.(c.chat_id, message, content));
+}
 export const teamsTick = async (id: string | number, userId: number) => (await bot(id, userId)).tick();
 let timer: ReturnType<typeof setInterval> | undefined;
 let renewals: ReturnType<typeof setInterval> | undefined;

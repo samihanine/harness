@@ -458,6 +458,10 @@ export const project = sqliteTable(
     instructions: text("instructions"),
     /** Library items put first for the assistant, as "report:12, dataset:3, resource:8". */
     favorites: text("favorites"),
+    /** The Library's items its conversations may not use ("report:12, dataset:3"): everything else is, new items too. */
+    excluded: text("excluded"),
+    /** Terminal commands and scripts allowed (each still asked, unless Settings › AI allows them). */
+    commands: flag("commands").notNull().default(false),
     pinned: flag("pinned").notNull().default(false),
     created_at: created(),
     updated_at: updated(),
@@ -586,7 +590,7 @@ export const messenger = sqliteTable("messenger", {
   mode: text("mode").notNull().default("all"),
   /** "all" (anyone in the chat) or "self" (only its owner's messages). */
   audience: text("audience").notNull().default("all"),
-  /** Its folder (.local/projects): where it makes its files. */
+  /** The project it belongs to: its instructions, its Library items; its chats' files are made in the folder's Teams/. */
   project_id: integer("project_id").references(() => project.id, { onDelete: "set null" }),
   max_per_hour: integer("max_per_hour").notNull().default(20),
   check_seconds: integer("check_seconds").notNull().default(8),
@@ -595,6 +599,8 @@ export const messenger = sqliteTable("messenger", {
   can_excel: flag("can_excel").notNull().default(false),
   can_powerpoint: flag("can_powerpoint").notNull().default(false),
   can_powerbi: flag("can_powerbi").notNull().default(false),
+  /** Reads the project's own files (anyone in its chats may then ask for them). */
+  can_files: flag("can_files").notNull().default(false),
   created_at: created(),
 });
 
@@ -603,18 +609,9 @@ export const messenger_chat = sqliteTable("messenger_chat", {
   messenger_id: integer("messenger_id").notNull().references(() => messenger.id, { onDelete: "cascade" }),
   chat_id: text("chat_id").notNull(),
   name: text("name"),
+  /** Answered or only shown. */
+  enabled: flag("enabled").notNull().default(false),
 });
-
-/** What a Teams assistant works with: reports, models and resources of the library. */
-export const messenger_item = sqliteTable(
-  "messenger_item",
-  {
-    messenger_id: integer("messenger_id").notNull().references(() => messenger.id, { onDelete: "cascade" }),
-    kind: text("kind").notNull(),
-    item_id: integer("item_id").notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.messenger_id, t.kind, t.item_id] }), check("messenger_item_kind", oneOf("kind", ["report", "dataset", "resource"]))],
-);
 
 /* ------------------------------------ Reference (read only) ------------------------------------ */
 

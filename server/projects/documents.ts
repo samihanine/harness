@@ -8,6 +8,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { baseName, fileName, folderOf, kindOf, newPath, type NewKind } from "@shared/files";
 import { currentUserId, row } from "../db";
+import { allowedSql } from "../library/access";
 import type { DatasetRow } from "../library/datasets";
 import type { ReportRow } from "../library/reports";
 import { analysisXlsx } from "../analysis/xlsx";
@@ -21,7 +22,7 @@ import { freeName, resolvePath, type ProjectRow } from "./index";
 export type NewDocument = { type: NewKind; name: string; folder?: string; report_id?: number; page?: string; dataset_id?: number; from?: string; text?: string };
 
 const visible = <T>(table: "report" | "dataset", id: number | undefined, what: string) => {
-  const r = id ? row<T>(`SELECT * FROM ${table} WHERE id = ? AND (public = 1 OR owner_id = ?)`, id, currentUserId()) : undefined;
+  const r = id ? row<T>(`SELECT * FROM ${table} WHERE id = ? AND (public = 1 OR owner_id = ?)${allowedSql(table)}`, id, currentUserId()) : undefined;
   if (!r) throw Object.assign(new Error(id ? `No ${what} ${id} in the library.` : `Choose a ${what} of the library (${table}_id).`), { status: 400 });
   return r;
 };
@@ -64,8 +65,11 @@ const MIME: Record<ExportFormat, string> = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pbix: "application/octet-stream",
 };
 
+/** How a presentation's Power BI views are exported: the live report (Power BI's add-in), or its picture. */
+export type PowerBiViews = "live" | "pictures";
+
 /** A document as an Office or Power BI file. */
-export async function exportDocument(project: ProjectRow, path: string, format?: ExportFormat): Promise<{ name: string; type: string; data: Uint8Array }> {
+export async function exportDocument(project: ProjectRow, path: string, format?: ExportFormat, views: PowerBiViews = "live"): Promise<{ name: string; type: string; data: Uint8Array }> {
   const kind = kindOf(path, !fileName(path).includes("."));
   const can: Partial<Record<typeof kind, ExportFormat[]>> = { presenter: ["pptx", "pdf"], analysis: ["xlsx"], builder: ["pbix"] };
   const f = format ?? can[kind]?.[0];
@@ -73,7 +77,7 @@ export async function exportDocument(project: ProjectRow, path: string, format?:
   const make = async () => {
     if (kind === "presenter") {
       const deck = await projectDeck(project, path);
-      return f === "pdf" ? deckPdf(deck.markdown, deck.templates) : deckPptx(deck.markdown, deck.templates, deck.title);
+      return f === "pdf" ? deckPdf(deck.markdown, deck.templates) : deckPptx(deck.markdown, deck.templates, deck.title, { live: views === "live" });
     }
     if (kind === "analysis") return analysisXlsx(project, await readFile(resolvePath(project, path), "utf8"), baseName(path));
     const r = reportOfFolder(resolvePath(project, path));
@@ -83,8 +87,8 @@ export async function exportDocument(project: ProjectRow, path: string, format?:
 }
 
 /** The exported file written next to its document (an earlier export of the same name is replaced). */
-export async function exportTo(project: ProjectRow, path: string, format?: ExportFormat, to?: string) {
-  const e = await exportDocument(project, path, format);
+export async function exportTo(project: ProjectRow, path: string, format?: ExportFormat, to?: string, views?: PowerBiViews) {
+  const e = await exportDocument(project, path, format, views);
   const target = to ?? [folderOf(path), e.name].filter(Boolean).join("/");
   await mkdir(dirname(resolvePath(project, target)), { recursive: true });
   await writeFile(resolvePath(project, target), e.data);

@@ -68,12 +68,12 @@ export function FileBar({ project, path, views, children, open, download = true 
 }
 
 /** A download the server prepares (a PowerPoint, an Excel file, a .pbix): it takes a moment, and may fail with a reason. */
-export function ExportButton({ project, path, format, label, name }: { project: number; path: string; format: string; label: string; name: string }) {
+export function ExportButton({ project, path, format, label, name, views, title }: { project: number; path: string; format: string; label: string; name: string; /** A presentation's Power BI views. */ views?: "live" | "pictures"; title?: string }) {
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
     try {
-      const r = await fetch(`/api${at(project, "export", path, { format })}`);
+      const r = await fetch(`/api${at(project, "export", path, { format, ...(views && { views }) })}`);
       if (!r.ok) throw new Error((await r.json().catch(() => undefined))?.error ?? `Error ${r.status}`);
       const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: `${name}.${format}` });
       a.click();
@@ -84,5 +84,5 @@ export function ExportButton({ project, path, format, label, name }: { project: 
       setBusy(false);
     }
   };
-  return <Button variant="outline" size="sm" disabled={busy} onClick={() => void run()}>{busy ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />} {label}</Button>;
+  return <Button variant="outline" size="sm" title={title} disabled={busy} onClick={() => void run()}>{busy ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />} {label}</Button>;
 }

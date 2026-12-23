@@ -16,7 +16,7 @@ import { cleanFiles, fileInfo, readStoredFile, saveFile } from "./files";
 import { publicSettings, resetSettings, settings, updateSettings } from "./settings";
 import { modelsOf, providerFor } from "./llm";
 import { AuthError } from "./llm/types";
-import { createTeams, deleteTeams, listTeams, removeTeamsChat, resetTeamsLimit, setTeamsChat, startTeams, teamsHistory, teamsMessages, teamsStatus, updateTeams, type TeamsConfig } from "./teams/bot";
+import { answerChat, chatPicture, createTeams, deleteTeams, linkedChat, linkedChats, listTeams, removeTeamsChat, resetTeamsLimit, setTeamsChat, startTeams, teamsHistory, teamsStatus, updateTeams, type TeamsConfig } from "./teams/bot";
 import { powerbiPicture } from "./slides/render";
 import { zonesWithErrors } from "./slides/zones";
 import { layoutMedia, layoutTemplate } from "./presenter/deck";
@@ -33,7 +33,7 @@ import { addDataset, refreshDataset } from "./library/datasets";
 import { addReport, readReport } from "./library/reports";
 import { addResource, refreshResource } from "./library/resources";
 import { testConfluence } from "./library/confluence";
-import { folderOfConversation, folderOfMessenger, moveConversation, NEW_TITLE, projectRow, removeProject } from "./projects";
+import { folderOfConversation, moveConversation, NEW_TITLE, projectRow, removeProject } from "./projects";
 import { cleanVersions } from "./projects/versions";
 import { projectPictureRoute, projectRoutes } from "./routes/projects";
 // The elements' hooks (Power BI and the assistants follow their rows).
@@ -334,16 +334,22 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
   // Teams: the user's assistants, each watching chats (its settings are its messenger row).
   const messengerId = url.searchParams.get("id") ?? "";
   if (p === "/api/teams/list" && m === "GET") return json(await listTeams(userId));
-  if (p === "/api/teams/create" && m === "POST") return json(await createTeams(userId));
+  if (p === "/api/teams/create" && m === "POST") return json(await createTeams(userId, ((await req.json()) as { projectId: number }).projectId));
   if (p === "/api/teams/delete" && m === "POST") return json((await deleteTeams(((await req.json()) as { id: string }).id, userId), { ok: true }));
   if (p === "/api/teams" && m === "GET") return json(await teamsStatus(messengerId, userId));
   if (p === "/api/teams" && m === "POST") return json(await updateTeams((await req.json()) as Partial<TeamsConfig>, messengerId, userId));
   if (p === "/api/teams/reset-limit" && m === "POST") return json(await resetTeamsLimit(messengerId, userId));
   if (p === "/api/teams/history" && m === "GET") return json(await teamsHistory(messengerId, userId));
-  if (p === "/api/teams/messages" && m === "GET") return json(await teamsMessages(messengerId, userId, url.searchParams.get("chat") ?? undefined));
-  if (p === "/api/teams/folder" && m === "POST") {
-    const { openInSystem } = await import("./projects/system");
-    return (openInSystem((await folderOfMessenger(Number(messengerId))).path), json({ ok: true }));
+  // The linked chats, shown as conversations of their project (read only; their answers turned on or off).
+  if (p === "/api/teams/chats" && m === "GET") return json(await linkedChats(userId));
+  const linked = p.match(/^\/api\/teams\/chats\/(\d+)(\/picture)?$/);
+  if (linked && !linked[2] && m === "GET") return json(await linkedChat(Number(linked[1]), userId, url.searchParams.get("before") ?? undefined));
+  if (linked && !linked[2] && m === "PATCH") return json(await answerChat(Number(linked[1]), userId, !!((await req.json()) as { enabled: boolean }).enabled));
+  if (linked && linked[2] && m === "GET") {
+    const r = await chatPicture(Number(linked[1]), userId, url.searchParams.get("message") ?? "", url.searchParams.get("content") ?? "");
+    const type = r?.headers.get("content-type") ?? "";
+    if (!r?.ok || !/^image\/(png|jpe?g|gif|webp|bmp)/i.test(type)) return fail("This picture cannot be read.", 404);
+    return new Response(await r.arrayBuffer(), { headers: { "Content-Type": type, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff" } });
   }
   if (p === "/api/teams/chat" && m === "POST") return json(await setTeamsChat(((await req.json()) as { link: string }).link, messengerId, userId));
   if (p === "/api/teams/chat/remove" && m === "POST") return json(await removeTeamsChat(((await req.json()) as { chat: string }).chat, messengerId, userId));

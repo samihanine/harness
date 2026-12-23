@@ -110,8 +110,7 @@ export const TABLE_DOCS: Record<string, TableDoc> = {
   },
 
   messenger: { group: "Teams assistants", table: "An assistant answering in Teams chats as its owner.", columns: { mode: "all, relevant or mentions", audience: "all or self" } },
-  messenger_chat: { group: "Teams assistants", table: "A Teams chat an assistant watches." },
-  messenger_item: { group: "Teams assistants", table: "A report, model or resource an assistant works with (kind report / dataset / resource, item_id)." },
+  messenger_chat: { group: "Teams assistants", table: "A Teams chat an assistant watches.", columns: { enabled: "answered (else only shown in the app)" } },
 
   visual_role: { group: "reference", table: "The data roles of each visual type, in order (visual_field.role)." },
   format_catalog: { group: "reference", table: "Power BI's format settings: for each visual type, its objects and properties and the value each takes (color, boolean, number, integer, text, or a|b|c). Look here before writing objects in a visual.json." },

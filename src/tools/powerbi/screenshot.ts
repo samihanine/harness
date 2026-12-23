@@ -7,7 +7,7 @@ import { z } from "zod";
 import { captureReport, forgetReport } from "@server/capture/browser";
 import { previewReport, reportOfFolder } from "@server/folders/report";
 import { reportRef } from "@server/library/reports";
-import { cleanPath, resolvePath } from "@server/projects";
+import { inProject, resolvePath } from "@server/projects";
 import { readTrainer, trainerFilters, trainerReport } from "@server/trainer/view";
 import { kindOf } from "@shared/files";
 import { pbiFilters, type ViewFilter } from "@shared/links";
@@ -26,8 +26,8 @@ export async function reportPicture(ctx: ToolContext, a: { report?: string; repo
   let state: string | undefined;
   let page = a.page;
   let filters: ViewFilter[] = a.filters ?? [];
-  if (a.report && kindOf(cleanPath(a.report)) === "trainer") {
-    const path = cleanPath(a.report);
+  if (a.report && kindOf(inProject(ctx.project, a.report)) === "trainer") {
+    const path = inProject(ctx.project, a.report);
     const f = await readTrainer(ctx.project, path);
     r = await trainerReport(f);
     if (!a.page && !a.filters?.length) {

@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { IMAGE_FILE, kindOf, reportFolderOf, TEXT_FILE } from "@shared/files";
 import { renderPdf } from "@server/capture/browser";
 import { READABLE, toMarkdown } from "@server/library/markdown";
-import { cleanPath, resolvePath, tree } from "@server/projects";
+import { inProject, resolvePath, tree } from "@server/projects";
 import { LANGUAGES, runScript } from "@server/projects/system";
 import { revisions, undoRevision } from "@server/projects/versions";
 import { base64, tool, type ToolContext } from "../tool";
@@ -40,7 +40,7 @@ export function matcher(pattern: string): (path: string) => boolean {
 
 /** The files as the assistant reads them: a report's folder in one line (its files have their own tools). */
 export async function listing(ctx: Pick<ToolContext, "project">, o: { path?: string; depth?: number; pattern?: string; max?: number } = {}) {
-  const start = cleanPath(o.path ?? "");
+  const start = inProject(ctx.project, o.path ?? "");
   const t = await tree(ctx.project, { path: start, depth: o.pattern ? 30 : (o.depth ?? 3), max: 6000 });
   const inReport = !!reportFolderOf(start);
   let entries = t.entries;
@@ -61,7 +61,7 @@ export const listFiles = tool({
   args: z.object({ path: z.string().optional().describe("A folder (default: the whole project)."), depth: z.number().int().min(1).max(10).optional().describe("Default 3."), pattern: z.string().optional() }),
   async run(a, ctx) {
     const l = await listing(ctx, a);
-    return `${a.path ? `${cleanPath(a.path)}/` : "Project"}: ${l.lines.length} entries${l.more ? ` (${l.more} more: narrow with path or pattern)` : ""}${l.truncated ? " (a very big folder: only its first files)" : ""}.\n${l.lines.join("\n") || "(empty)"}`;
+    return `${a.path ? `${inProject(ctx.project, a.path)}/` : "Project"}: ${l.lines.length} entries${l.more ? ` (${l.more} more: narrow with path or pattern)` : ""}${l.truncated ? " (a very big folder: only its first files)" : ""}.\n${l.lines.join("\n") || "(empty)"}`;
   },
 });
 
@@ -69,9 +69,9 @@ export const listFiles = tool({
 export async function bytesOf(ctx: Pick<ToolContext, "project">, path: string) {
   const abs = resolvePath(ctx.project, path);
   const s = await stat(abs).catch(() => undefined);
-  if (!s) throw new Error(`No file ${cleanPath(path)} (list_files shows what there is).`);
-  if (s.isDirectory()) throw new Error(`${cleanPath(path)} is a folder: list_files with this path${reportFolderOf(cleanPath(path)) ? ", or report_outline" : ""}.`);
-  if (s.size > MAX_BYTES) throw new Error(`${cleanPath(path)} is too big to read whole (${size(s.size).trim()}): use a script (run_script) or query_files.`);
+  if (!s) throw new Error(`No file ${inProject(ctx.project, path)} (list_files shows what there is).`);
+  if (s.isDirectory()) throw new Error(`${inProject(ctx.project, path)} is a folder: list_files with this path${reportFolderOf(inProject(ctx.project, path)) ? ", or report_outline" : ""}.`);
+  if (s.size > MAX_BYTES) throw new Error(`${inProject(ctx.project, path)} is too big to read whole (${size(s.size).trim()}): use a script (run_script) or query_files.`);
   return new Uint8Array(await readBytes(abs));
 }
 
@@ -92,7 +92,7 @@ export const readFile = tool({
     pages: z.array(z.number().int().min(1)).max(6).optional().describe("A PDF's pages as pictures (1-based)."),
   }),
   async run(a, ctx) {
-    const path = cleanPath(a.path);
+    const path = inProject(ctx.project, a.path);
     const data = await bytesOf(ctx, path);
     if (IMAGE_FILE.test(path) && !/\.svg$/i.test(path)) return { text: `${path}: a picture (${size(data.byteLength).trim()}).`, images: [{ mediaType: typeOf(path), data: base64(data) }] };
     if (a.pages?.length) {
@@ -153,7 +153,7 @@ export const writeFile = tool({
   args: z.object({ path: z.string(), text: z.string() }),
   changes: true,
   async run(a, ctx) {
-    const path = cleanPath(a.path);
+    const path = inProject(ctx.project, a.path);
     textOnly(path);
     const abs = resolvePath(ctx.project, path);
     const had = existsSync(abs);
@@ -169,7 +169,7 @@ export const editFile = tool({
   args: z.object({ path: z.string(), edits: z.array(z.object({ old: z.string().min(1), new: z.string(), all: z.boolean().optional() })).min(1).max(60) }),
   changes: true,
   async run(a, ctx) {
-    const path = cleanPath(a.path);
+    const path = inProject(ctx.project, a.path);
     textOnly(path);
     const raw = new TextDecoder().decode(await bytesOf(ctx, path));
     const windows = raw.includes("\r\n");
@@ -193,7 +193,7 @@ export const moveFile = tool({
   args: z.object({ from: z.string(), to: z.string(), copy: z.boolean().optional() }),
   changes: true,
   async run(a, ctx) {
-    const from = cleanPath(a.from), to = cleanPath(a.to);
+    const from = inProject(ctx.project, a.from), to = inProject(ctx.project, a.to);
     const src = resolvePath(ctx.project, from), dst = resolvePath(ctx.project, to);
     if (!from || !existsSync(src)) throw new Error(`No file ${from}.`);
     if (existsSync(dst) && src.toLowerCase() !== dst.toLowerCase()) throw new Error(`${to} exists already.`);
@@ -213,7 +213,7 @@ export const deleteFiles = tool({
   args: z.object({ paths: z.array(z.string()).min(1).max(100) }),
   changes: true,
   async run(a, ctx) {
-    const paths = a.paths.map(cleanPath);
+    const paths = a.paths.map((p) => inProject(ctx.project, p));
     for (const p of paths) if (!p || !existsSync(resolvePath(ctx.project, p))) throw new Error(`No file ${p || "(the project itself)"}.`);
     await ctx.approve({ kind: "delete", title: paths.length === 1 ? `Delete ${paths[0]}?` : `Delete ${paths.length} files or folders?`, detail: paths.join("\n") });
     await changing(ctx, `Delete ${paths.join(", ")}`, paths, async () => {

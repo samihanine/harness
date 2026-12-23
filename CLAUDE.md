@@ -19,7 +19,10 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - **Projects** (`server/projects/`): a project is a folder: one of the user's computer, or one made in
   `.local/projects`. The server reads and writes it by path (never outside: `resolvePath`, links followed). A conversation
   without a project gets a folder of its own at its first file and can be moved into a project. A project has its
-  instructions and favorite Library items, given to the AI in each of its conversations. Every change (the AI's, a
+  settings (`src/features/projects/dialogs.tsx`): instructions, favorite Library items (given to the AI in each of its
+  conversations), `excluded` items (`server/library/access.ts`: `withAccess` around every tool call; new readings of the
+  Library for the AI use `allowedSql` / `isAllowed`), `commands` (terminal, off by default), its Teams chats. A path given
+  by the AI goes through `inProject` (Claude Code gives absolute ones). Every change (the AI's, a
   script's, the user's) is a version (`versions.ts`; `undo_changes`, the tree's History). Only deletions are confirmed.
 - **Document types by name** (`shared/files.ts`): `X-trainer.json` (a report's link, page, slicers, filters),
   `X.Report/` (PBIR), `X-presenter.md` + `X-layout/` (one JSON per layout), `X.mdx` (an analysis), `.xlsx`, `.csv`; every
@@ -40,7 +43,8 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - **Agent** (`server/agent/run.ts`): append-only conversations kept in the database (`conversation`, `message`); native
   tool calls, pictures in and out. Two assistants (`server/agent/screens.ts`): `chat` and `teams`; prompts in
   `src/prompts/`. Each message carries the open tabs (`scope.viewer`, `shared/tabs.ts`, kept in `conversation.tabs`).
-- **Agreements**: `run_script` (Python, JavaScript, a command, in the project's folder) asks the user each time unless
+- **Agreements**: `run_script` (Python, JavaScript, a command, in the project's folder) exists only where the project
+  allows commands (so do Claude Code's shell tools); it asks the user each time unless
   Settings › AI › Scripts allows them; deleting is always asked. A refusal is final. Never in Teams.
 - **Tools**: one file per tool in `src/tools/<area>/` (zod args, description, `run` on the server). Tools that act on the
   embedded report call a browser action (`ctx.browser`, `src/tools/browser/`).
@@ -69,7 +73,8 @@ executable (the app, the headless browser's scripts and the template's pictures 
   `report_outline` → `read_report_files` (paths, folders or patterns such as `definition/pages/*/visuals/*/visual.json`)
   → `write_report_files` (whole JSON or JSON patches, checked first: JSON, fields against the model, names, pageOrder,
   layout) or `add_report_visuals` (visual.json from a short spec), then `preview_report`. The preview is a copy in My
-  workspace imported from the files when their hash changed; Edit mode's save is written back into the folder; the .pbix
+  workspace imported from the files when their hash changed (the headless browser's embed is loaded again at once in its open page:
+  `reloadReport`); Edit mode's save is written back into the folder; the .pbix
   is made from the files. Old formats (report.json, .pbix) are converted to PBIR on request. Checks: `folders.test.ts`,
   `rows.ts`, `legacy.ts`, `pbix.ts`.
 - Trainer files (`shared/trainer.ts`, `server/trainer/view.ts`): the embedded report follows the file and the user's
@@ -86,15 +91,18 @@ executable (the app, the headless browser's scripts and the template's pictures 
 - Presentations (`server/presenter/deck.ts`): the look apart from the content (`shared/slides.ts`). Content is one
   markdown, slides separated by `---` (`template:`, `# Title`, body, `![](…)`, `**value** label` items, Power BI views);
   layouts are the Library's or the `-layout` folder's. The same HTML draws the app, the AI's pictures and the PDF; the
-  PowerPoint is native and editable (pptxgenjs). Check: `scripts/checks/slides.ts`.
+  PowerPoint is native and editable (pptxgenjs), its Power BI views live by default (`server/slides/live.ts`: Power BI's
+  add-in, a page or one visual each; a part of a page is one add-in per visual; `views=pictures` otherwise). Check: `scripts/checks/slides.ts`.
 - Framed Power BI (`src/routes/iframe.powerbi.tsx`): `/iframe/powerbi?report=…&page=…[&x&y&w&h]` shows one page of a
   library report (row id or Power BI id; page name or display name) with nothing around it; x, y, w, h (page pixels)
   cut a rectangle scaled to the frame, else the whole page; not found: a grey 400×200 box.
-- Teams assistants (`server/teams/`, Settings › Teams assistants): rows (`messenger`, `messenger_chat`), each watching its
-  chat every 4 s, answering or NO_REPLY, with chosen documents and models. Each has a folder in `.local/projects`, with one
-  per chat where its files are made; files reach the chat only through `attach_document`. No script there. Check:
+- Teams assistants (`server/teams/`, a project's settings › Teams): one per project (`messenger`, `messenger_chat`), with
+  the project's instructions and Library items. A linked chat is shown in the project (violet, first, `?t=<row>`, read
+  only: `src/features/teams/`), answered only when `enabled` (off when linked), within the hourly limit. Its files are
+  made in the project's `Teams/<chat>` folder; the project's own files are read with `project_files` only when allowed
+  (`can_files`); files reach the chat only through `attach_document`. No script there. Check:
   `scripts/checks/teams-mock.ts`.
-- The address holds the conversation or the project (`?c=…`, `?p=…`, `src/lib/address.ts`). The browser follows a
+- The address holds the conversation or the project (`?c=…`, `?p=…`, a Teams chat `?t=…`, `src/lib/address.ts`). The browser follows a
   project's folder (`src/lib/projects.ts`: another program's changes are shown within seconds; a text being edited is
   never overwritten: a conflict is said).
 - Settings: the .env file gives the defaults (`.env.example`), changes in Settings are saved over them, "Reset to .env"

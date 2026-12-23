@@ -73,7 +73,8 @@ export function PresenterViewer({ project, path, version, layouts }: ViewerProps
       <FileBar project={project} path={path} download={false} views={<Views value={view} onChange={setView} options={[{ id: "slides", label: "Slides" }, { id: "content", label: "Content" }, { id: "layouts", label: "Layouts" }]} />}>
         {slides.some((c) => c.powerbi.length || c.views?.length) && <Button variant="ghost" size="icon-sm" title="Take the Power BI pictures again (new data, a changed report)" aria-label="Refresh Power BI" onClick={refreshPowerbi}><RotateCwIcon /></Button>}
         <ExportButton project={project} path={path} format="pdf" label="PDF" name={baseName(path)} />
-        <ExportButton project={project} path={path} format="pptx" label="PowerPoint" name={baseName(path)} />
+        <ExportButton project={project} path={path} format="pptx" label="PowerPoint" title="Power BI views stay live (Power BI's PowerPoint add-in)" name={baseName(path)} />
+        <ExportButton project={project} path={path} format="pptx" views="pictures" label="PowerPoint, pictures" title="Power BI views as pictures: for people without Power BI" name={baseName(path)} />
         <Button variant="dark" size="sm" disabled={!slides.length} title="Full screen from the first slide (arrows, Esc)" onClick={() => setPlaying(0)}><PlayIcon /> Present</Button>
       </FileBar>
       {(error || (deck?.errors.length ?? 0) > 0) && <div className="p-3 pb-0"><ErrorBox>{error ?? deck!.errors.map((e, i) => <div key={i}>{e}</div>)}</ErrorBox></div>}

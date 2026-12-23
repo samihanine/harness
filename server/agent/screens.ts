@@ -18,6 +18,7 @@ import { copyLayout, getSlideScreenshot, readPowerPoint } from "@/tools/presente
 import { checkAnalysis, queryFiles } from "@/tools/analysis/analysis";
 import { TEAMS_TOOLS, sendGif, sendReportPicture } from "@/tools/teams/teams";
 import { attachDocument, importMessageFile } from "@/tools/teams/documents";
+import { projectFiles } from "@/tools/teams/project-files";
 import { FOLDER_TOOLS } from "@/tools/folder/report-files";
 import { EXCEL_TOOLS } from "@/tools/excel/excel";
 import { editFile, FILE_TOOLS, listFiles, readFile, searchFiles, undoChanges, writeFile } from "@/tools/files/files";
@@ -56,14 +57,14 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
   },
   teams: {
     system: (t) => teamsPrompt(teamsInfo(t)),
-    tables: ["messenger", "messenger_chat", "messenger_item", ...MODEL_TABLES, "report", "page", "visual", "layout", "resource"],
+    tables: [...MODEL_TABLES, "report", "page", "visual", "layout", "resource"],
     // Other people write to it: no script, nothing deleted, nothing changed in the Library.
     tools: (t) => {
       const caps = t.capabilities ?? ({} as MessengerCapabilities);
       const documents = caps.excel || caps.powerpoint || caps.powerbi;
       return [
         sql, describeTables, searchDocuments, readDocument, ...(caps.dax ? [runDax, getVisualData] : []), ...TEAMS_TOOLS.filter((x) => x !== sendGif || caps.gif),
-        getReportScreenshot,
+        getReportScreenshot, ...(caps.files ? [projectFiles] : []),
         ...(documents ? [importMessageFile, attachDocument, createDocumentTool, listFiles, readFile, searchFiles, writeFile, editFile, undoChanges] : []),
         ...(caps.excel ? [...EXCEL_TOOLS, queryFiles, checkAnalysis] : []), ...(caps.powerpoint ? [getSlideScreenshot, copyLayout, readPowerPoint, reportLink] : []),
         ...(caps.powerbi ? [sendReportPicture, ...FOLDER_TOOLS] : []),

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { row, rows } from "@server/db";
 import { dax, rowsText } from "@server/pbi/dax";
 import { datasetOf, reportOf } from "../db/items";
-import { cleanPath } from "@server/projects";
+import { inProject } from "@server/projects";
 import { readTrainer, trainerReport } from "@server/trainer/view";
 import { viewerOf } from "../files/viewer";
 import { tool } from "../tool";
@@ -76,7 +76,7 @@ export const getVisualData = tool({
   }),
   async run(a, ctx) {
     const top = a.rows ?? 50;
-    const path = a.report ? cleanPath(a.report) : undefined;
+    const path = a.report ? inProject(ctx.project, a.report) : undefined;
     const file = path ? await readTrainer(ctx.project, path) : undefined;
     if (!file && !a.report_id) throw new Error("Give report (a trainer file) or report_id.");
     const r = reportOf(ctx, file ? (await trainerReport(file)).id : a.report_id!);

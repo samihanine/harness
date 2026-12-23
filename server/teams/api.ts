@@ -6,7 +6,7 @@
 import { graph, request } from "../ms/api";
 import type { AttachmentData } from "./documents";
 
-export type TeamsMessage = { id: string; createdDateTime: string; messageType: string; deletedDateTime?: string | null; from?: { user?: { id: string; displayName: string } | null; application?: { displayName?: string } | null } | null; body: { contentType: string; content: string }; attachments?: { contentType: string; name?: string; contentUrl?: string }[]; mentions?: { mentioned?: { user?: { displayName?: string } } }[] };
+export type TeamsMessage = { id: string; createdDateTime: string; messageType: string; deletedDateTime?: string | null; lastEditedDateTime?: string | null; from?: { user?: { id: string; displayName: string } | null; application?: { displayName?: string } | null } | null; body: { contentType: string; content: string }; attachments?: { contentType: string; name?: string; contentUrl?: string; /** A quoted message: JSON. */ content?: string | null }[]; mentions?: { mentioned?: { user?: { displayName?: string } } }[] };
 /** The message an answer quotes. */
 export type ReplyRef = { id: string; sender: string; senderId: string; preview: string };
 export type TeamsChat = { id: string; topic?: string | null; chatType: string; members?: { displayName?: string; userId?: string | null }[]; "members@odata.nextLink"?: string; lastMessagePreview?: { id: string; createdDateTime: string; body?: { content?: string } } | null };
@@ -15,7 +15,10 @@ export type TeamsApi = {
   me(signal?: AbortSignal): Promise<{ id: string; displayName: string }>;
   chat(chatId: string, signal?: AbortSignal): Promise<TeamsChat>;
   lastMessage(chatId: string): Promise<{ id: string; createdDateTime: string } | undefined>;
-  messages(chatId: string, top: number, signal?: AbortSignal): Promise<TeamsMessage[]>;
+  /** The latest messages, or those sent before a time. */
+  messages(chatId: string, top: number, signal?: AbortSignal, before?: string): Promise<TeamsMessage[]>;
+  /** One picture pasted in a message (its hosted content). */
+  picture?(chatId: string, messageId: string, contentId: string): Promise<Response>;
   pictures(chatId: string, message: TeamsMessage): Promise<{ mediaType: string; data: string }[]>;
   /** A file attached to a message of the chat (the only one, or the one named). */
   attachment?(chatId: string, messageId: string, name?: string, pattern?: RegExp): Promise<{ name: string; data: Uint8Array }>;
@@ -167,8 +170,8 @@ const graphApi: TeamsApi = {
     const r = await graph(`/chats/${encodeURIComponent(chatId)}?$expand=lastMessagePreview`, undefined, undefined, AbortSignal.timeout(20_000));
     return r.lastMessagePreview ?? undefined;
   },
-  async messages(chatId, top, signal) {
-    const r = await graph(`/chats/${encodeURIComponent(chatId)}/messages?$top=${Math.min(50, top)}&$orderby=createdDateTime desc`, undefined, undefined, signal ?? AbortSignal.timeout(20_000));
+  async messages(chatId, top, signal, before) {
+    const r = await graph(`/chats/${encodeURIComponent(chatId)}/messages?$top=${Math.min(50, top)}&$orderby=createdDateTime desc${before ? `&$filter=createdDateTime lt ${new Date(before).toISOString()}` : ""}`, undefined, undefined, signal ?? AbortSignal.timeout(20_000));
     return r.value as TeamsMessage[];
   },
   async pictures(chatId, m) {
@@ -181,6 +184,7 @@ const graphApi: TeamsApi = {
     }
     return out;
   },
+  picture: (chatId, messageId, contentId) => request("graph", `/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/hostedContents/${encodeURIComponent(contentId)}/$value`, { signal: AbortSignal.timeout(20_000) }),
   async attachment(chatId, messageId, name, pattern) {
     const message = (await graphApi.messages(chatId, 50)).find((m) => m.id === messageId && !m.deletedDateTime);
     if (!message) throw new Error("Message not found among the last 50 messages.");
