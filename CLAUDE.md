@@ -67,7 +67,9 @@ executable (the app, the headless browser's scripts and the template's pictures 
   time (`server/library/passages.ts`): `search_documents` (keywords → best passages, 8 000 characters at most) and
   `read_document` (parts of ~6 000 characters, outline first), never their markdown through SQL; every chat reaches every
   document (a messenger's chosen ones are announced with their sections); the Library downloads a document's markdown
-  (`/api/library/resources/<id>/markdown`). A tool result is cut at 30 000 characters. JSON
+  (`/api/library/resources/<id>/markdown`). A SharePoint link in a chat message is
+  an attachment: `open_sharepoint_link` (`src/tools/files/sharepoint.ts`) copies the file in `attachments/` and reads it
+  (never in Teams: others would use the owner's access). A tool result is cut at 30 000 characters. JSON
   export: `/api/library/export`, each table alone as JSON or CSV: `/api/db/<table>/export.json|csv`.
 - Report folders (`server/folders/`, `src/tools/folder/`): `X.Report/` in the project. The AI works with
   `report_outline` → `read_report_files` (paths, folders or patterns such as `definition/pages/*/visuals/*/visual.json`)

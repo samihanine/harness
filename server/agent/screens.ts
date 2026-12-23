@@ -23,6 +23,7 @@ import { FOLDER_TOOLS } from "@/tools/folder/report-files";
 import { EXCEL_TOOLS } from "@/tools/excel/excel";
 import { editFile, FILE_TOOLS, listFiles, readFile, searchFiles, undoChanges, writeFile } from "@/tools/files/files";
 import { closeTabsTool, openTabTool } from "@/tools/files/viewer";
+import { openSharePoint } from "@/tools/files/sharepoint";
 import { createDocumentTool, exportDocumentTool } from "@/tools/files/documents";
 import { CHAT } from "@/prompts/chat";
 import { teamsPrompt } from "@/prompts/teams";
@@ -49,7 +50,7 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
     system: () => CHAT,
     tables: [...MODEL_TABLES, ...REPORT_TABLES, "layout", "resource"],
     tools: () => [
-      askUser, ...read, undo, ...FILE_TOOLS, openTabTool, closeTabsTool, createDocumentTool, exportDocumentTool,
+      askUser, ...read, undo, ...FILE_TOOLS, openSharePoint, openTabTool, closeTabsTool, createDocumentTool, exportDocumentTool,
       getReportView, setReportView, reportLink, getReportScreenshot, getVisualData, ...FOLDER_TOOLS,
       ...EXCEL_TOOLS, queryFiles, checkAnalysis, getSlideScreenshot, copyLayout, readPowerPoint,
     ],

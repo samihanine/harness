@@ -7,7 +7,7 @@ import { z } from "zod";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readFile as readBytes, rename, rm, stat, writeFile as writeBytes } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { IMAGE_FILE, kindOf, reportFolderOf, TEXT_FILE } from "@shared/files";
+import { fileName, IMAGE_FILE, kindOf, reportFolderOf, TEXT_FILE } from "@shared/files";
 import { renderPdf } from "@server/capture/browser";
 import { READABLE, toMarkdown } from "@server/library/markdown";
 import { inProject, resolvePath, tree } from "@server/projects";
@@ -189,12 +189,16 @@ export const editFile = tool({
 
 export const moveFile = tool({
   name: "move_file",
-  description: "Rename, move or copy a file or a folder of the project (never over an existing one).",
+  description: "Rename, move or copy a file or a folder of the project, of any type — a picture or a file the user attached, too (never over an existing one). `to`: the new path, or an existing folder to put it in.",
   args: z.object({ from: z.string(), to: z.string(), copy: z.boolean().optional() }),
   changes: true,
   async run(a, ctx) {
-    const from = inProject(ctx.project, a.from), to = inProject(ctx.project, a.to);
-    const src = resolvePath(ctx.project, from), dst = resolvePath(ctx.project, to);
+    const from = inProject(ctx.project, a.from), into = inProject(ctx.project, a.to);
+    const src = resolvePath(ctx.project, from), target = resolvePath(ctx.project, into);
+    // An existing folder (or a path ending with /): put in it, under its own name.
+    const inside = src.toLowerCase() !== target.toLowerCase() && (/[\\/]$/.test(a.to) || (existsSync(target) && (await stat(target)).isDirectory()));
+    const to = inside ? [into, fileName(from)].filter(Boolean).join("/") : into;
+    const dst = resolvePath(ctx.project, to);
     if (!from || !existsSync(src)) throw new Error(`No file ${from}.`);
     if (existsSync(dst) && src.toLowerCase() !== dst.toLowerCase()) throw new Error(`${to} exists already.`);
     await changing(ctx, `${a.copy ? "Copy" : "Move"} ${from} to ${to}`, [from, to], async () => {

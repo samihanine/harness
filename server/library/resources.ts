@@ -9,20 +9,54 @@ import { confluenceVersion, isConfluenceLink, readConfluencePage } from "./confl
 import { currentUserId, row, rows, run, sqlite } from "../db";
 import { READABLE, toMarkdown } from "./markdown";
 
-type DriveItem = { id: string; name: string; webUrl: string; size?: number; lastModifiedDateTime?: string; file?: { mimeType?: string }; folder?: { childCount: number }; parentReference?: { driveId: string } };
+export type DriveItem = { id: string; name: string; webUrl: string; size?: number; lastModifiedDateTime?: string; file?: { mimeType?: string }; folder?: { childCount: number }; parentReference?: { driveId: string } };
 
 /** Graph's share id of a link (`u!` + base64url). */
 const shareId = (url: string) => `u!${Buffer.from(url.trim()).toString("base64").replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-")}`;
 
-async function itemOf(url: string): Promise<DriveItem> {
+/**
+ * The addresses to ask Graph for, from what people copy: a sharing link as it is; the browser's address of a library
+ * (…/Forms/AllItems.aspx?id=/sites/…, onedrive.aspx?id=/personal/…) is a page whose `id` is the file; a Teams file link
+ * holds the file's address.
+ */
+export function shareLinks(link: string): string[] {
+  let u: URL;
   try {
-    return await graph<DriveItem>(`/shares/${shareId(url)}/driveItem`);
-  } catch (e) {
-    throw new Error(`This link cannot be opened with your Microsoft account (${e instanceof Error ? e.message : e}). Give the link of a SharePoint or OneDrive file or folder.`);
+    u = new URL(link.trim());
+  } catch {
+    return [link.trim()];
   }
+  const inside = u.hostname === "teams.microsoft.com" ? u.searchParams.get("objectUrl") : undefined;
+  if (inside && /^https:/i.test(inside)) return shareLinks(inside);
+  const id = /\.aspx$/i.test(u.pathname) ? u.searchParams.get("id") : undefined;
+  return [...(id?.startsWith("/") ? [`${u.origin}${id.split("/").map(encodeURIComponent).join("/")}`] : []), u.toString()];
 }
 
-async function contentOf(driveId: string, itemId: string) {
+/** The file or folder behind a link, with the user's own access. */
+export async function itemOf(url: string): Promise<DriveItem> {
+  let last: unknown;
+  for (const link of shareLinks(url)) {
+    try {
+      return await graph<DriveItem>(`/shares/${shareId(link)}/driveItem`);
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw new Error(`This link cannot be opened with your Microsoft account (${last instanceof Error ? last.message : last}). Give the link of a SharePoint or OneDrive file or folder.`);
+}
+
+/** What a folder holds (its direct children). */
+export async function childrenOf(driveId: string, itemId: string): Promise<DriveItem[]> {
+  const children: DriveItem[] = [];
+  for (let next: string | undefined = `/drives/${driveId}/items/${itemId}/children?$top=200`; next; ) {
+    const page: { value: DriveItem[]; "@odata.nextLink"?: string } = await graph(next);
+    children.push(...page.value);
+    next = page["@odata.nextLink"];
+  }
+  return children;
+}
+
+export async function contentOf(driveId: string, itemId: string) {
   const r = await request("graph", `/drives/${driveId}/items/${itemId}/content`);
   if (!r.ok) throw new Error(`The file could not be downloaded (${r.status})`);
   return new Uint8Array(await r.arrayBuffer());
@@ -60,12 +94,7 @@ export async function addResource(url: string, o: { description?: string; public
     return [id];
   }
   const driveId = item.parentReference?.driveId;
-  const children: DriveItem[] = [];
-  for (let next: string | undefined = `/drives/${driveId}/items/${item.id}/children?$top=200`; next; ) {
-    const page: { value: DriveItem[]; "@odata.nextLink"?: string } = await graph(next);
-    children.push(...page.value);
-    next = page["@odata.nextLink"];
-  }
+  const children = await childrenOf(driveId!, item.id);
   const ids: number[] = [];
   for (const c of children.filter((x) => x.file && !/\.aspx$/i.test(x.name))) {
     if (row("SELECT 1 FROM resource WHERE item_id = ? AND (public = 1 OR owner_id = ?)", c.id, currentUserId())) continue;
