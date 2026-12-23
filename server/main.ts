@@ -17,6 +17,7 @@ import { publicSettings, resetSettings, settings, updateSettings } from "./setti
 import { modelsOf, providerFor } from "./llm";
 import { AuthError } from "./llm/types";
 import { answerChat, chatPicture, createTeams, deleteTeams, linkedChat, linkedChats, listTeams, removeTeamsChat, resetTeamsLimit, setTeamsChat, startTeams, teamsHistory, teamsStatus, updateTeams, type TeamsConfig } from "./teams/bot";
+import { liveTest } from "./slides/live-test";
 import { powerbiPicture } from "./slides/render";
 import { zonesWithErrors } from "./slides/zones";
 import { layoutMedia, layoutTemplate } from "./presenter/deck";
@@ -315,6 +316,12 @@ async function api(req: Request, url: URL, sessionId: string): Promise<Response>
     const r = (url.searchParams.get("region") ?? "").split(",").map(Number);
     const png = await powerbiPicture(url.searchParams.get("url") ?? "", r.length === 4 && r.every(Number.isFinite) ? { x: r[0], y: r[1], w: r[2], h: r[3] } : undefined, Number(url.searchParams.get("since")) || 0);
     return new Response(png as unknown as BodyInit, { headers: { "Content-Type": "image/png", "Cache-Control": "private, max-age=3600" } });
+  }
+  if (p === "/api/slides/live-test" && m === "GET") {
+    // A PowerPoint that tells how this computer shows Power BI's add-in (Settings › Power BI).
+    const id = Number(url.searchParams.get("report"));
+    if (!row("SELECT 1 FROM report WHERE id = ? AND (public = 1 OR owner_id = ?)", id, userId)) return fail("No such report", 404);
+    return new Response((await liveTest(id, Number(url.searchParams.get("page")) || undefined)) as unknown as BodyInit, { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "Cache-Control": "no-store" } });
   }
   if (p === "/api/slides/resolve" && m === "POST") {
     // Power BI links of slides → the report's ids, page and visual names, for live views in the presentation.

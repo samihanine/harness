@@ -84,9 +84,12 @@ export function insertLayout(t: { key: string; name: string; description?: strin
 }
 
 function seedLayouts() {
-  if (sqlite.query("SELECT 1 FROM layout WHERE builtin = 1 LIMIT 1").get()) return;
+  // A database made before a built-in layout existed gets it too.
+  const known = new Set(sqlite.query<{ key: string }, []>("SELECT key FROM layout WHERE builtin = 1").all().map((l) => l.key));
+  const missing = known.size ? DEFAULT_TEMPLATES.filter((t) => t.id === "explain" && !known.has(t.id)) : DEFAULT_TEMPLATES;
+  if (!missing.length) return;
   sqlite.transaction(() => {
-    for (const t of DEFAULT_TEMPLATES) insertLayout({ ...t, key: t.id, builtin: true }, null);
+    for (const t of missing) insertLayout({ ...t, key: t.id, builtin: true }, null);
   })();
 }
 

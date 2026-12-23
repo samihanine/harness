@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Mascot, OUTFITS, OUTFIT_LABELS, STATES, STATE_LABELS, type MascotState, type Outfit } from "@/features/mascot";
 import { recordGif } from "@/features/mascot/gif";
+import { useRows, type ReportRow } from "@/lib/db";
 import { download, errorText, get, post } from "@/lib/api";
 import { resetSettings, saveSettings, useSettings, type AppSettings } from "@/lib/settings";
 import { useTheme } from "@/lib/theme";
@@ -253,6 +254,42 @@ function Ai({ s }: { s: AppSettings }) {
   );
 }
 
+/** The PowerPoint that tells how the add-in shows here (server/slides/live-test.ts): a report of the Library, one of its pages. */
+function LiveTest() {
+  const { rows: reports } = useRows<ReportRow>("report", { kind: "library" }, { limit: 500 });
+  const [report, setReport] = useState<number>();
+  const { rows: pages } = useRows<{ id: number; display_name: string }>("page", { report_id: report ?? 0 }, { limit: 100 });
+  const [page, setPage] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const make = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch(`/api/slides/live-test?report=${report}${page ? `&page=${page}` : ""}`);
+      if (!r.ok) throw new Error((await r.json().catch(() => undefined))?.error ?? `Error ${r.status}`);
+      const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: "powerbi-live-test.pptx" });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <select className="input max-w-60" aria-label="Report" value={report ?? ""} onChange={(e) => (setReport(Number(e.target.value) || undefined), setPage(undefined))}>
+        <option value="">A report of the Library…</option>
+        {(reports ?? []).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+      </select>
+      <select className="input max-w-48" aria-label="Page" disabled={!report} value={page ?? ""} onChange={(e) => setPage(Number(e.target.value) || undefined)}>
+        <option value="">Its first page</option>
+        {report ? (pages ?? []).map((x) => <option key={x.id} value={x.id}>{x.display_name}</option>) : null}
+      </select>
+      <Button variant="outline" size="sm" disabled={!report || busy} onClick={() => void make()}>{busy && <Loader2Icon className="animate-spin" />} Make the test</Button>
+    </div>
+  );
+}
+
 function PowerBi({ s }: { s: AppSettings }) {
   const save = useSave();
   const [auth, setAuth] = useState<{ signedIn: boolean; account?: string; signIn?: { userCode: string; verificationUri: string }; error?: string }>();
@@ -292,6 +329,15 @@ function PowerBi({ s }: { s: AppSettings }) {
       </Card>
       <Card title="Connection">
         <Field label="Check" hint="Lists your reports and models (workspaces and apps)."><TestButton path="/powerbi/test" /></Field>
+      </Card>
+      <Card title="Reports in PowerPoint">
+        <Field label="Live views" hint="How a slide that shows a part of a report is live in PowerPoint. Pictures are always possible: the presentation's second export button.">
+          <select className="input max-w-sm" value={p.pptx} onChange={(e) => void save({ powerbi: { pptx: e.target.value as "zone" | "visuals" } })}>
+            <option value="zone">The report page, cut to the part shown</option>
+            <option value="visuals">One live view per visual</option>
+          </select>
+        </Field>
+        <Field label="Test on this computer" hint="Makes a PowerPoint that shows one report page live in each way: open it to see what works in your PowerPoint."><LiveTest /></Field>
       </Card>
       <Card title="Performance limits" reset="powerbi">
         <div className="text-[12.5px] text-muted-foreground">Every DAX query of the app and the assistants follows these limits, so the semantic models stay fast for everyone.</div>

@@ -129,7 +129,7 @@ export const searchFiles = tool({
     let found = 0;
     for (const e of t.entries) {
       if (e.dir || !TEXT_FILE.test(e.path) || (e.size ?? 0) > 5e6 || !match(e.path)) continue;
-      const text = await readBytes(join(ctx.project.path, e.path), "utf8").catch(() => "");
+      const text = await readBytes(resolvePath(ctx.project, e.path), "utf8").catch(() => "");
       if (!re.test(text)) continue;
       text.split("\n").forEach((l, i) => {
         if (!re.test(l)) return;

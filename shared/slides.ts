@@ -27,7 +27,7 @@ export type Element = Cond &
     | (Box & { type: "shape"; shape?: "rect" | "roundRect" | "ellipse" | "line"; fill?: string; line?: Line; radius?: number; shadow?: boolean })
     | (Box & { type: "image"; slot?: string; src?: string; fit?: "cover" | "contain"; round?: boolean })
     | (Box & { type: "powerbi"; slot?: string })
-    | (Box & { type: "view" })
+    | (Box & { type: "view"; /** The smallest a part of a report may be drawn (0.6 = 60 % of its size): below, it is an error. */ minScale?: number })
     | (Box & { type: "table"; cols: number[]; headH?: number; rowH?: number; minRows?: number; headFill?: string; headColor?: string; fills?: string[]; size?: number; color?: string; boldFirst?: boolean })
     | (Box & { type: "items"; slot?: string; direction?: "row" | "column" | "grid" | "stack"; inches?: boolean; columns?: number; gap?: number; max?: number; minH?: number; /** stack: how much bigger the texts get when the box has room (1.3 = up to 30 %). */ grow?: number; /** stack: the room left makes the cells taller. */ stretch?: boolean; /** stack: the gap the room left may open (inches). */ spread?: number; valign?: "top" | "middle"; /** grid: rows filled evenly (5 items, 4 columns: 3 + 2), fewer items than columns: wider cells. */ balance?: boolean; cw?: number; ch?: number; filter?: string; item: Element[] })
   );
@@ -177,11 +177,16 @@ export const parseSlides = (markdown: string) =>
     return { ...c, fields: { number: String(i + 1), ...c.fields } };
   });
 
+/** The part of the report page a slide shows (`crop:` or `zone:`): x,y,w,h in page pixels, or the visuals it holds. */
+const cropOf = (c: SlideContent) => c.fields.crop ?? c.fields.zone;
+const isPlace = (s?: string) => /^\s*-?[\d.]+(\s*[,\s]\s*-?[\d.]+){3}\s*$/.test(s ?? "");
+const cropVisuals = (c: SlideContent) => (isPlace(cropOf(c)) ? [] : visualList(cropOf(c)));
+
 /** The links and pictures of a slide whose size or place is needed to draw it (its report page, its visuals, its pictures). */
 export function zoneKeys(c: SlideContent): string[] {
   const page = c.powerbi[0];
   const keys: string[] = [...c.powerbi, ...c.views.map((v) => v.url)];
-  if (page) for (const it of c.items) for (const v of visualList(it.fields.visual)) keys.push(visualUrl(pageLink(page), v));
+  if (page) for (const v of [...c.items.flatMap((it) => visualList(it.fields.visual)), ...cropVisuals(c)]) keys.push(visualUrl(pageLink(page), v));
   for (const i of c.images) keys.push(normSrc(i));
   return [...new Set(keys)];
 }
@@ -266,6 +271,28 @@ const itemValue = (it: Item, slot: string): string | undefined => {
 
 const nums = (s: string | undefined) => (s ?? "").split(/[,\s]+/).map(Number).filter((n) => Number.isFinite(n));
 const rect = (a: number[]): Box | undefined => (a.length === 4 ? { x: a[0], y: a[1], w: a[2], h: a[3] } : undefined);
+
+/** Frames of neighbours a little apart (4 px): two visuals that touch, or overlap by a hair, keep each its own four sides. */
+function apart(frames: Box[]): Box[] {
+  const gap = 4 / SLIDE.dpi, hair = 0.15;
+  const out = frames.map((f) => ({ ...f }));
+  const push = (a: Box, b: Box, at: "x" | "y", size: "w" | "h") => {
+    const between = b[at] - (a[at] + a[size]);
+    if (between >= gap || between < -hair) return;
+    const d = (gap - between) / 2;
+    a[size] -= d;
+    b[at] += d;
+    b[size] -= d;
+  };
+  for (const a of out)
+    for (const b of out) {
+      if (a === b) continue;
+      const overlap = (at: "x" | "y", size: "w" | "h") => Math.min(a[at] + a[size], b[at] + b[size]) - Math.max(a[at], b[at]);
+      if (a.x < b.x && a.x + a.w < b.x + b.w && overlap("y", "h") > hair) push(a, b, "x", "w");
+      if (a.y < b.y && a.y + a.h < b.y + b.h && overlap("x", "w") > hair) push(a, b, "y", "h");
+    }
+  return out;
+}
 
 /** The elements of a slide: the template's, bound to the content (empty slots left out, items repeated, marks on the view). */
 export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): Drawn[] {
@@ -453,13 +480,16 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
       const known = zones[page]?.page;
       const size = known ?? { w: 1280, h: 720 };
       const px = (b: Box): Box => ({ x: b.x / size.w, y: b.y / size.h, w: b.w / size.w, h: b.h / size.h });
+      // A frame placed by hand is in page pixels, as the report's visuals are (or in fractions of the page).
+      for (const m of marks) if (m.zone && [m.zone.x, m.zone.y, m.zone.w, m.zone.h].some((v) => v > 1)) m.zone = known && px(m.zone);
       const boxes = marks.map((m) => m.zone).filter(Boolean) as Box[];
-      const crop = rect(nums(c.fields.crop));
+      const crop = isPlace(cropOf(c)) ? rect(nums(cropOf(c))) : undefined;
+      const named = cropVisuals(c).map((v) => zones[visualUrl(pageLink(page), v)]?.box).filter(Boolean) as Box[];
       let region: Box = { x: 0, y: 0, w: 1, h: 1 };
       // A crop in page pixels needs the page's size: until it is known, the whole page.
       if (crop && known) region = clampBox(px(crop));
-      else if (boxes.length || visual) {
-        const all = boxes.length ? boxes : [visual!];
+      else if (named.length || boxes.length || visual) {
+        const all = named.length ? [...named, ...boxes] : boxes.length ? boxes : [visual!];
         const x0 = Math.min(...all.map((b) => b.x)), y0 = Math.min(...all.map((b) => b.y));
         const x1 = Math.max(...all.map((b) => b.x + b.w)), y1 = Math.max(...all.map((b) => b.y + b.h));
         const padX = (boxes.length ? 14 : 8) / size.w, padY = (boxes.length ? 14 : 8) / size.h;
@@ -472,10 +502,9 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
       }
       const r = fitIn(box, size, region);
       out.push({ ...r, type: "powerbi", url: pageLink(page), ...(known ? { page: known } : {}), ...(region.w < 1 || region.h < 1 ? { region } : {}) });
-      for (const m of marks) {
-        if (!m.zone) continue;
-        mark({ x: r.x + ((m.zone.x - region.x) / region.w) * r.w, y: r.y + ((m.zone.y - region.y) / region.h) * r.h, w: (m.zone.w / region.w) * r.w, h: (m.zone.h / region.h) * r.h }, m.num, m.tone);
-      }
+      const framed = marks.filter((m) => m.zone);
+      const frames = apart(framed.map(({ zone: z }) => ({ x: r.x + ((z!.x - region.x) / region.w) * r.w, y: r.y + ((z!.y - region.y) / region.h) * r.h, w: (z!.w / region.w) * r.w, h: (z!.h / region.h) * r.h })));
+      framed.forEach((m, i) => mark(frames[i], m.num, m.tone));
       return;
     }
     const srcs = c.images.slice(0, 4).map(normSrc);
@@ -515,6 +544,44 @@ export function resolveSlide(t: Template, c: SlideContent, zones: Zones = {}): D
       const box = union([...named, ...[rect(nums(it.fields.box))].filter((b): b is Box => !!b)]);
       if (box) mark({ x: box.x - 0.03, y: box.y - 0.03, w: box.w + 0.06, h: box.h + 0.06 }, it.num, toneOf(it.fields.tone));
     }
+  return out;
+}
+
+/** Below this part of its real size, a report's texts can no longer be read on a slide. */
+export const MIN_SCALE = 0.6;
+
+/**
+ * What is wrong in how a slide explains a report, for the one who writes it: a part of the page too large to be read, a
+ * visual that is not on the page, a frame outside the part shown, frames or views placed by hand.
+ */
+export function viewProblems(t: Template, c: SlideContent, zones: Zones): string[] {
+  const out: string[] = [];
+  const explained = c.items.filter((it) => it.num);
+  const report = c.powerbi[0] ?? c.views.find((v) => PBI.test(v.url))?.url;
+  if (!report || !explained.length) return out;
+  const byHand = c.views.filter((v) => isVisualLink(v.url));
+  if (byHand.length) out.push(`${byHand.length} visual(s) placed with @view: give the report page's link once on its own line (a layout with a "view" element) and name each item's visuals with @visual; the part shown, the frames and the numbers are then placed by the app`);
+  if (c.images.some((i) => /\.svg([?#]|$)/i.test(i))) out.push("frames drawn in an SVG over the report: remove it, an item's @visual (or @zone: x,y,w,h in page pixels) draws its frame and number");
+  const view = t.elements.find((e): e is Extract<Element, { type: "view" }> => e.type === "view");
+  const page = c.powerbi[0];
+  if (!view || !page) return out;
+  const size = zones[pageLink(page)]?.page ?? zones[page]?.page;
+  if (!size) return out;
+  const missing = [...new Set([...explained.flatMap((it) => visualList(it.fields.visual)), ...cropVisuals(c)])].filter((v) => !zones[visualUrl(pageLink(page), v)]?.box);
+  if (missing.length) out.push(`not on this report page: ${missing.join(", ")} (visual.name, SELECT name, type, title FROM visual WHERE page_id = …)`);
+  const d = resolveSlide(t, c, zones).find((x): x is Extract<Drawn, { type: "powerbi" }> => x.type === "powerbi");
+  if (!d || !explained.some((it) => it.fields.visual || it.fields.zone)) return out;
+  const r = d.region ?? { x: 0, y: 0, w: 1, h: 1 };
+  const scale = (d.w * SLIDE.dpi) / (r.w * size.w);
+  const min = view.minScale ?? MIN_SCALE;
+  if (scale < min - 0.005)
+    out.push(`the part of the report shown (${Math.round(r.w * size.w)} × ${Math.round(r.h * size.h)} px) is drawn at ${Math.round(scale * 100)} % of its size: too large to be read (${Math.round(min * 100)} % at least). This layout shows ${Math.floor((view.w * SLIDE.dpi) / min)} × ${Math.floor((view.h * SLIDE.dpi) / min)} px at most: explain fewer visuals, close to each other, on this slide and the others on another one`);
+  for (const it of explained) {
+    const z = it.fields.visual ? union(visualList(it.fields.visual).map((v) => zones[visualUrl(pageLink(page), v)]?.box).filter(Boolean) as Box[]) : rect(nums(it.fields.zone));
+    if (!z) continue;
+    const b = z.w > 1 || z.h > 1 || z.x > 1 || z.y > 1 ? { x: z.x / size.w, y: z.y / size.h, w: z.w / size.w, h: z.h / size.h } : z;
+    if (b.x < r.x - 0.005 || b.y < r.y - 0.005 || b.x + b.w > r.x + r.w + 0.005 || b.y + b.h > r.y + r.h + 0.005) out.push(`the frame of item ${it.num} (${it.title ?? it.text.slice(0, 40)}) is outside the part of the page shown: widen crop, or leave it out`);
+  }
   return out;
 }
 

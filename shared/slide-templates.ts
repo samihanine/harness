@@ -126,6 +126,27 @@ export const DEFAULT_TEMPLATES: Template[] = [
     elements: [...header, { type: "powerbi", slot: "powerbi", x: 0.6, y: 1.35, w: 12.13, h: 5.6 }, footer],
   },
   {
+    id: "explain",
+    name: "Report explained",
+    description: "Explains a part of a report page: the page's link once, one item per thing explained with @visual (the visuals' names) and @tone (green, red, blue…) for its color; the app shows the part of the page that holds them, frames and numbers them. @kind: warning is a remark without a number. Subtitle: what is explained.",
+    example: "# Sales page (1/3)\n## Top of the page\nhttps://app.powerbi.com/groups/…/reports/…/<page>\n\n### Trend\n@visual: <visual name>\nWhat it shows, how to read it.\n\n### Period\n@visual: <visual name>, <visual name>\n@tone: green\nWhat it filters.",
+    builtin: true,
+    elements: [
+      ...header,
+      { type: "text", slot: "subtitle", x: 0.6, y: 1.25, w: 3.4, h: 0.35, style: { size: 12, color: GOLD, bold: true, valign: "middle" } },
+      {
+        type: "items", x: 0.6, y: 1.7, w: 3.4, h: 5.2, direction: "stack", gap: 0.08, spread: 0.3, grow: 1.25, minH: 0.36, max: 12,
+        item: [
+          { type: "shape", shape: "ellipse", x: 0, y: 0, w: 0.32, h: 0.32, fill: GOLD, when: "num", not: "tone" },
+          ...Object.entries({ green: "#00B050", red: "#E3000F", blue: "#1F6FEB", pink: "#E83E8C" }).map(([tone, fill]): Element => ({ type: "shape", shape: "ellipse", x: 0, y: 0, w: 0.32, h: 0.32, fill, when: `tone=${tone}` })),
+          { type: "text", slot: "num", x: 0, y: 0, w: 0.32, h: 0.32, style: { size: 12, color: "#FFFFFF", align: "center", valign: "middle", fit: false } },
+          { type: "text", slot: "rich", x: 0.44, y: 0.03, w: 0, h: 0, style: { size: 11, color: INK } },
+        ],
+      },
+      { type: "view", x: 4.3, y: 1.3, w: 8.6, h: 5.7 },
+    ],
+  },
+  {
     id: "compare",
     name: "Two Power BI views",
     description: "Two Power BI links side by side (e.g. the same visual with two filters), a caption under each (fields caption, caption2).",

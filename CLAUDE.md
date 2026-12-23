@@ -17,7 +17,8 @@ executable (the app, the headless browser's scripts and the template's pictures 
   the AI, and Confluence when set up (Settings › Confluence or `CONFLUENCE_*` in .env; a Confluence link fails without). The browser only gets a Power BI token for its embeds. Two external dependencies: Microsoft and the AI
   provider. The server listens on 127.0.0.1 and refuses other origins.
 - **Projects** (`server/projects/`): a project is a folder: one of the user's computer, or one made in
-  `.local/projects`. The server reads and writes it by path (never outside: `resolvePath`, links followed). A conversation
+  `.local/projects`. The server reads and writes it by path (never outside: `resolvePath`, links followed); a folder that is itself a report (`definition.pbir` in it) shows its report
+  as `<Name>.Report/…` (`rootReport`). A conversation
   without a project gets a folder of its own at its first file and can be moved into a project. A project has its
   settings (`src/features/projects/dialogs.tsx`): instructions, favorite Library items (given to the AI in each of its
   conversations), `excluded` items (`server/library/access.ts`: `withAccess` around every tool call; new readings of the
@@ -94,7 +95,14 @@ executable (the app, the headless browser's scripts and the template's pictures 
   markdown, slides separated by `---` (`template:`, `# Title`, body, `![](…)`, `**value** label` items, Power BI views);
   layouts are the Library's or the `-layout` folder's. The same HTML draws the app, the AI's pictures and the PDF; the
   PowerPoint is native and editable (pptxgenjs), its Power BI views live by default (`server/slides/live.ts`: Power BI's
-  add-in, a page or one visual each; a part of a page is one add-in per visual; `views=pictures` otherwise). The add-in needs the `config` of the report's embed address (`live.ts`), without it a view stays
+  add-in, a page or one visual each; `views=pictures` otherwise). A part of a page is the whole page live, first on the slide,
+  enlarged so that the part falls on its box, the rest under masks (`render.ts` `addZone`; Settings › Power BI › Live views:
+  "visuals" gives one add-in per visual). `live-test.ts` (`/api/slides/live-test`) makes the PowerPoint that tells how the
+  add-in shows on a computer (`CHROME`: the room its Filters pane and bar take).
+  Explaining a report: a layout with a `view` (built-in `explain`), the page's link once, items with `@visual` (or `@zone` in
+  page pixels), `crop:` for a wider part. `viewProblems` (`shared/slides.ts`) refuses a part drawn under 60 % of its size,
+  unknown visuals, views or frames placed by hand: said by `get_slide_screenshot`, blocking for `export_document`. Never split
+  automatically. The add-in needs the `config` of the report's embed address (`live.ts`), without it a view stays
   a picture. Numbered marks are native shapes drawn by the engine (items' `@visual`, `@zone`, `@box`), never an overlay
   picture; texts fit their box and lists of any length fit theirs (`items` "stack": `grow`, `spread`, `stretch`).
   Check: `scripts/checks/slides.ts`, `slides-fit.test.ts`, `pptx-export.test.ts`.

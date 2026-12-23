@@ -77,6 +77,8 @@ export function ExportButton({ project, path, format, label, name, views, title 
       if (!r.ok) throw new Error((await r.json().catch(() => undefined))?.error ?? `Error ${r.status}`);
       const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: `${name}.${format}` });
       a.click();
+      const said = r.headers.get("x-warnings");
+      if (said) toast.warning(decodeURIComponent(said), { duration: 15_000 });
       setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
     } catch (e) {
       toast.error(errorText(e));

@@ -8,6 +8,7 @@ import { cp, mkdir, readdir, rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { TreeEntry } from "@shared/files";
+import { REPORT_PART } from "@shared/folders";
 import { DATA_DIR } from "../settings";
 import { currentUserId, row, rows, run } from "../db";
 
@@ -170,6 +171,24 @@ export const listProjects = () =>
 
 /* ------------------------------------------ Paths ------------------------------------------ */
 
+/**
+ * A project may be a report's folder itself (the `.Report` folder of a Power BI project, opened as is). Its report is then
+ * shown and named as anywhere else, `<Name>.Report/…`, though that folder is the project's own: this is that name.
+ */
+export function rootReport(p: Pick<ProjectRow, "path">): string | undefined {
+  const name = basename(p.path);
+  if (!existsSync(join(p.path, "definition.pbir")) && !(/\.Report$/i.test(name) && existsSync(join(p.path, "report.json")))) return undefined;
+  return /\.Report$/i.test(name) ? name : `${name}.Report`;
+}
+/** A relative path of the disk as the project shows it (a part of its own report, under the report's name). */
+const shownPath = (root: string | undefined, path: string) => (root && REPORT_PART.test(path) ? `${root}/${path}` : path);
+/** A path the project shows, as it is on the disk. */
+function diskPath(p: Pick<ProjectRow, "path">, path: string) {
+  const root = rootReport(p);
+  const [first, ...rest] = path.split("/");
+  return root && first.toLowerCase() === root.toLowerCase() && !existsSync(join(p.path, first)) ? rest.join("/") : path;
+}
+
 /** A path as the project shows it: relative, "/" separated. */
 export const cleanPath = (path: string) => path.replace(/\\/g, "/").replace(/^\.?\/+/, "").replace(/\/+/g, "/").replace(/\/$/, "");
 
@@ -179,15 +198,19 @@ export const cleanPath = (path: string) => path.replace(/\\/g, "/").replace(/^\.
  */
 export function inProject(p: Pick<ProjectRow, "path">, path: string) {
   const abs = isAbsolute(path) || /^[a-z]:[\\/]/i.test(path);
-  const target = abs ? resolve(path) : resolve(p.path, cleanPath(path) || ".");
-  if (!abs && (process.platform === "linux" || !existsSync(target))) return cleanPath(path);
+  const report = rootReport(p);
+  const disk = abs ? "" : diskPath(p, cleanPath(path));
+  // The project's own report, by its name, its whole path or ".".
+  if (report && (abs ? real(resolve(path)) === real(p.path) : cleanPath(path) && (!disk || disk === "."))) return report;
+  const target = abs ? resolve(path) : resolve(p.path, disk || ".");
+  if (!abs && (process.platform === "linux" || !existsSync(target))) return shownPath(report, disk);
   const root = real(p.path);
-  return inside(root, real(target)) ? relative(root, real(target)).split(sep).join("/") : cleanPath(path);
+  return inside(root, real(target)) ? shownPath(report, relative(root, real(target)).split(sep).join("/")) : cleanPath(path);
 }
 
 /** The absolute path of a file of the project (`path` relative, or absolute inside it); refused outside. */
 export function resolvePath(p: Pick<ProjectRow, "path">, path: string) {
-  const abs = isAbsolute(path) || /^[a-z]:[\\/]/i.test(path) ? resolve(path) : resolve(p.path, cleanPath(path) || ".");
+  const abs = isAbsolute(path) || /^[a-z]:[\\/]/i.test(path) ? resolve(path) : resolve(p.path, diskPath(p, cleanPath(path)) || ".");
   const root = real(p.path);
   const target = real(abs);
   if (!inside(root, target)) throw refused(`"${path}" is outside the project's folder.`);
@@ -196,7 +219,7 @@ export function resolvePath(p: Pick<ProjectRow, "path">, path: string) {
 }
 
 /** An absolute path as the project's relative one. */
-export const relativePath = (p: Pick<ProjectRow, "path">, abs: string) => relative(real(p.path), real(abs)).split(sep).join("/");
+export const relativePath = (p: Pick<ProjectRow, "path">, abs: string) => shownPath(rootReport(p), relative(real(p.path), real(abs)).split(sep).join("/"));
 
 /** The path as it can be created: "Sales.xlsx", else "Sales (2).xlsx"… */
 export async function freeName(p: Pick<ProjectRow, "path">, path: string) {
@@ -220,12 +243,14 @@ export async function tree(p: Pick<ProjectRow, "path">, o: { path?: string; dept
   const entries: TreeEntry[] = [];
   let level = [start];
   let truncated = false;
+  const report = rootReport(p);
+  if (report && !start) entries.push({ path: report, dir: true });
   for (let d = 0; level.length && d < (o.depth ?? 30) && !truncated; d++) {
     const next: string[] = [];
     for (const dir of level) {
       const list = await readdir(resolvePath(p, dir || "."), { withFileTypes: true }).catch(() => []);
       for (const e of list) {
-        const path = dir ? `${dir}/${e.name}` : e.name;
+        const path = dir ? `${dir}/${e.name}` : shownPath(report, e.name);
         if (IGNORED.test(path)) continue;
         if (entries.length >= max) {
           truncated = true;
@@ -234,7 +259,7 @@ export async function tree(p: Pick<ProjectRow, "path">, o: { path?: string; dept
         // Links are not followed here (a link to a parent folder would go round); reading one is checked by resolvePath.
         if (e.isDirectory()) entries.push({ path, dir: true }), next.push(path);
         else if (e.isFile()) {
-          const s = await stat(join(p.path, path)).catch(() => undefined);
+          const s = await stat(resolvePath(p, path)).catch(() => undefined);
           if (s) entries.push({ path, size: s.size, modified: Math.round(s.mtimeMs) });
         }
       }

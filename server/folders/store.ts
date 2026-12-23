@@ -6,7 +6,7 @@
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { encode, type Part } from "../pbi/definitions";
-import { ignored, isText, type FileContent, type FileEntry } from "@shared/folders";
+import { ignored, isText, REPORT_PART, type FileContent, type FileEntry } from "@shared/folders";
 
 export { ignored, isText, type FileContent, type FileEntry };
 
@@ -36,7 +36,7 @@ export function folderStore(root: string): FolderStore {
           if (e.isDirectory()) await walk(abs);
           else if (e.isFile()) {
             const path = relative(root, abs).split(sep).join("/");
-            if (ignored(path)) continue;
+            if (ignored(path) || !REPORT_PART.test(path)) continue;
             const s = await stat(abs);
             out.push({ path, size: s.size, modified: s.mtimeMs });
           }

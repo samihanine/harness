@@ -101,6 +101,24 @@ const settle = (e: Embedded, min = 1_000, max = 4_000) =>
     { min, max },
   );
 
+/**
+ * Waits until the page no longer changes (15 s at most): a visual queried or laid out again is drawn pale, then for good,
+ * after Power BI has said it was rendered.
+ */
+async function still(e: Embedded, size: { width: number; height: number }) {
+  const end = Date.now() + 15_000;
+  let before: Buffer | undefined;
+  let same = 0;
+  await e.page.waitForTimeout(600);
+  while (Date.now() < end) {
+    const now = await e.page.screenshot({ type: "png", clip: { x: 0, y: 0, ...size }, scale: "css" });
+    same = before?.equals(now) ? same + 1 : 0;
+    if (same >= 2) return;
+    before = now;
+    await e.page.waitForTimeout(400);
+  }
+}
+
 /** Loads the report in the page, until its first page has drawn. */
 async function load(page: Page, ref: Ref) {
   const token = await accessToken("powerbi");
@@ -269,7 +287,7 @@ export type CaptureOptions = {
   height?: number;
 };
 
-type ViewOptions = { state?: string; keep?: boolean; restore?: boolean; page?: string; filters?: unknown[]; visual?: string };
+type ViewOptions = { /** How long a visual still loading is waited for (ms). */ wait?: number; state?: string; keep?: boolean; restore?: boolean; page?: string; filters?: unknown[]; visual?: string };
 
 /**
  * Shows a view on the embedded report: a bookmark state, or a clean view of a page (no filter left from a previous
@@ -278,7 +296,7 @@ type ViewOptions = { state?: string; keep?: boolean; restore?: boolean; page?: s
  */
 const showView = (e: Embedded, o: ViewOptions) =>
   e.page.evaluate(
-    async ({ state, keep, restore, page, filters, visual }) => {
+    async ({ state, keep, restore, page, filters, visual, wait: patience }) => {
       const report = (window as any).report;
       const w = window as any;
       const rendered = () =>
@@ -334,7 +352,7 @@ const showView = (e: Embedded, o: ViewOptions) =>
       const DECOR = ["shape", "textbox", "image", "actionButton", "basicShape"];
       const shown = visuals.filter((v: any) => v.layout?.displayState?.mode !== 1);
       const pendingOf = () => shown.filter((v: any) => !DECOR.includes(v.type) && !w.drawn?.has(v.name));
-      for (let t = 0; pendingOf().length && t < 15_000; t += 500) await new Promise((r) => setTimeout(r, 500));
+      for (let t = 0; pendingOf().length && t < patience; t += 500) await new Promise((r) => setTimeout(r, 500));
       let clip: { x: number; y: number; width: number; height: number } | undefined;
       if (visual) {
         const v = visuals.find((x: any) => x.name === visual) ?? visuals.find((x: any) => (x.title ?? "").toLowerCase() === String(visual).toLowerCase());
@@ -357,7 +375,7 @@ const showView = (e: Embedded, o: ViewOptions) =>
         clip,
       };
     },
-    { state: o.state, keep: !!o.keep, restore: !!o.restore, page: o.page, filters: o.filters, visual: o.visual },
+    { state: o.state, keep: !!o.keep, restore: !!o.restore, page: o.page, filters: o.filters, visual: o.visual, wait: o.wait ?? 15_000 },
   );
 
 /** A picture of a report page (or of one visual) as the given state shows it, and what is on that page. */
@@ -419,14 +437,14 @@ export async function capturePage(ref: Ref, o: { page?: string; size?: { w: numb
     ref,
     async (e) => {
       const before = first ? await resize(e, first.width, first.height) : false;
-      const { changed, clip: _clip, ...info } = await showView(e, { page: o.page, restore: e.dirty, filters: o.filters });
+      const { changed, clip: _clip, ...info } = await showView(e, { page: o.page, restore: e.dirty, filters: o.filters, wait: 45_000 });
       e.dirty = !!o.filters?.length;
       e.state = undefined;
       const size = { w: info.size.width, h: info.size.height };
       const frame = pageFrame(size);
       if (await resize(e, frame.width, frame.height)) await settle(e, 1_500, 5_000);
       else if (before && !changed) await settle(e);
-      await e.page.waitForTimeout(800);
+      await still(e, frame);
       const png = await e.page.screenshot({ type: "png", clip: { x: 0, y: 0, width: frame.width, height: frame.height }, scale: "device" });
       return { png, size, page: info.page, notDrawn: info.notDrawn, errors: info.errors };
     },

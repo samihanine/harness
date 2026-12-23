@@ -44,7 +44,7 @@ export type Settings = {
     maiaWeb: { env: string };
     claudeCode: { baseUrl: string; headers: string; keyHelper: string; key: string };
   };
-  powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number };
+  powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number; /** A part of a report in a PowerPoint: the live page under masks, or one live view per visual. */ pptx: "zone" | "visuals" };
   /** Confluence Cloud (email + API token) or Data Center (a personal access token, no email). */
   confluence: { url: string; email: string; key: string };
 };
@@ -65,7 +65,7 @@ const defaults = (): Settings => ({
     maiaWeb: { env: env.VITE_MAIA_BEARER && env.VITE_MAIA_TOKENID ? `VITE_MAIA_BEARER=${env.VITE_MAIA_BEARER}\nVITE_MAIA_TOKENID=${env.VITE_MAIA_TOKENID}` : "" },
     claudeCode: { baseUrl: env.ANTHROPIC_BASE_URL && !/api\.anthropic\.com/.test(env.ANTHROPIC_BASE_URL) ? env.ANTHROPIC_BASE_URL : "", headers: env.ANTHROPIC_CUSTOM_HEADERS ?? "", keyHelper: env.OKTA_SCRIPT ?? "", key: "" },
   },
-  powerbi: { maxRows: num(env.HUB_DAX_MAX_ROWS, 2000), timeoutMs: num(env.HUB_DAX_TIMEOUT_MS, 20_000), concurrency: num(env.HUB_DAX_CONCURRENCY, 2), cacheMs: num(env.HUB_DAX_CACHE_MS, 60_000) },
+  powerbi: { maxRows: num(env.HUB_DAX_MAX_ROWS, 2000), timeoutMs: num(env.HUB_DAX_TIMEOUT_MS, 20_000), concurrency: num(env.HUB_DAX_CONCURRENCY, 2), cacheMs: num(env.HUB_DAX_CACHE_MS, 60_000), pptx: env.HUB_PPTX_VIEWS === "visuals" ? "visuals" : "zone" },
   confluence: { url: env.CONFLUENCE_API_URL ?? "", email: env.CONFLUENCE_EMAIL ?? "", key: env.CONFLUENCE_API_KEY ?? "" },
 });
 

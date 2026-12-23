@@ -14,7 +14,10 @@ import type { ReportRow } from "../library/reports";
 import { analysisXlsx } from "../analysis/xlsx";
 import { folderFiles, folderReportPbix, newReportFiles, pbixFolderFiles, reportOfFolder, writeNewFolder } from "../folders/report";
 import { projectDeck } from "../presenter/deck";
-import { deckPdf, deckPptx } from "../slides/render";
+import { parseSlides, templateOf, viewProblems, zoneKeys } from "@shared/slides";
+import { MAX_LIVE } from "../slides/live";
+import { deckPdf, deckPptx, lateVisuals } from "../slides/render";
+import { zonesOf } from "../slides/zones";
 import { trainerOf, writeTrainer } from "../trainer/view";
 import { newBook } from "../workbook/engine";
 import { freeName, resolvePath, type ProjectRow } from "./index";
@@ -69,7 +72,8 @@ const MIME: Record<ExportFormat, string> = {
 export type PowerBiViews = "live" | "pictures";
 
 /** A document as an Office or Power BI file. */
-export async function exportDocument(project: ProjectRow, path: string, format?: ExportFormat, views: PowerBiViews = "live"): Promise<{ name: string; type: string; data: Uint8Array }> {
+export async function exportDocument(project: ProjectRow, path: string, format?: ExportFormat, views: PowerBiViews = "live"): Promise<{ name: string; type: string; data: Uint8Array; /** What to know about the file (a view not finished…). */ warnings: string[] }> {
+  const warnings: string[] = [];
   const kind = kindOf(path, !fileName(path).includes("."));
   const can: Partial<Record<typeof kind, ExportFormat[]>> = { presenter: ["pptx", "pdf"], analysis: ["xlsx"], builder: ["pbix"] };
   const f = format ?? can[kind]?.[0];
@@ -77,13 +81,18 @@ export async function exportDocument(project: ProjectRow, path: string, format?:
   const make = async () => {
     if (kind === "presenter") {
       const deck = await projectDeck(project, path);
-      return f === "pdf" ? deckPdf(deck.markdown, deck.templates) : deckPptx(deck.markdown, deck.templates, deck.title, { live: views === "live" });
+      const slides = parseSlides(deck.markdown);
+      const data = f === "pdf" ? await deckPdf(deck.markdown, deck.templates) : await deckPptx(deck.markdown, deck.templates, deck.title, { live: views === "live" });
+      warnings.push(...lateVisuals(slides));
+      const count = slides.filter((c) => c.powerbi.length || c.views.length).length;
+      if (f === "pptx" && views === "live" && count > MAX_LIVE) warnings.push(`${count} slides hold a live Power BI view: Microsoft advises ${MAX_LIVE} at most in a presentation, it may be slow to open`);
+      return data;
     }
     if (kind === "analysis") return analysisXlsx(project, await readFile(resolvePath(project, path), "utf8"), baseName(path));
     const r = reportOfFolder(resolvePath(project, path));
     return folderReportPbix(r.id, await folderFiles(r));
   };
-  return { name: `${baseName(path)}.${f}`, type: MIME[f], data: new Uint8Array(await make()) };
+  return { name: `${baseName(path)}.${f}`, type: MIME[f], data: new Uint8Array(await make()), warnings };
 }
 
 /** The exported file written next to its document (an earlier export of the same name is replaced). */
@@ -92,5 +101,12 @@ export async function exportTo(project: ProjectRow, path: string, format?: Expor
   const target = to ?? [folderOf(path), e.name].filter(Boolean).join("/");
   await mkdir(dirname(resolvePath(project, target)), { recursive: true });
   await writeFile(resolvePath(project, target), e.data);
-  return target;
+  return { target, warnings: e.warnings };
+}
+
+/** What is wrong in the slides that explain a report (shared/slides.ts, viewProblems), by slide. */
+export async function deckViewProblems(deck: Awaited<ReturnType<typeof projectDeck>>, numbers?: number[]): Promise<string[]> {
+  const slides = parseSlides(deck.markdown).map((c, i) => ({ c, n: i + 1 })).filter(({ n }) => !numbers || numbers.includes(n));
+  const zones = await zonesOf(slides.flatMap(({ c }) => zoneKeys(c)));
+  return slides.flatMap(({ c, n }) => viewProblems(templateOf(deck.templates, c.template), c, zones).map((p) => `slide ${n}: ${p}`));
 }

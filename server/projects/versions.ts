@@ -53,7 +53,7 @@ async function snapshot(p: ProjectRow, paths?: string[]): Promise<Snapshot> {
         partial = true;
         continue;
       }
-      files.set(e.path, await keep(join(p.path, e.path)));
+      files.set(e.path, await keep(resolvePath(p, e.path)));
     }
   };
   if (!paths) await folder("");

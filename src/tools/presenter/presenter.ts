@@ -13,6 +13,7 @@ import { slidePictures as pptxPictures } from "@server/pptx/render";
 import { slidePictures } from "@server/slides/render";
 import { layoutTemplate, ownLayouts, projectDeck } from "@server/presenter/deck";
 import { inProject, resolvePath } from "@server/projects";
+import { deckViewProblems } from "@server/projects/documents";
 import { changing } from "../files/common";
 import { bytesOf } from "../files/files";
 import { base64, tool, type ToolContext } from "../tool";
@@ -56,7 +57,9 @@ export const getSlideScreenshot = tool({
     const blocks = slideBlocks(deck.markdown);
     const { pictures, late } = await slidePictures(wanted.map((n) => blocks[n - 1]).join("\n\n---\n\n"), deck.templates, undefined, 1280, POWERBI_WAIT);
     const note = late ? ` ${late} Power BI view(s) still loading are drawn as grey "Power BI view" boxes: they are fine (live in the app); check their content with get_report_screenshot or get_visual_data, not by calling this again.` : "";
-    return { text: `Slides ${wanted.join(", ")} of ${deck.count}.${note}${deck.errors.length ? `\nTo fix: ${deck.errors.join(" | ")}` : ""}`, images: pictures.map((p) => ({ mediaType: "image/png", data: base64(p) })) };
+    const problems = await deckViewProblems(deck, wanted);
+    const fix = [...deck.errors, ...problems];
+    return { text: `Slides ${wanted.join(", ")} of ${deck.count}.${note}${fix.length ? `\nTo fix: ${fix.join(" | ")}` : ""}`, images: pictures.map((p) => ({ mediaType: "image/png", data: base64(p) })) };
   },
 });
 

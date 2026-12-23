@@ -1,13 +1,16 @@
 /**
  * Power BI views kept alive in the PowerPoint: Microsoft's Power BI add-in (the one of Insert › Power BI) written into
  * the file, already set on its report page or visual, its own bar folded. The add-in shows one page or one visual —
- * never a group: a part of a page becomes one add-in per visual, each at its place over the picture of the part.
+ * never a group. A part of a page is the page itself, large enough for that part to fill its place, the rest off the slide or
+ * under masks (render.ts, "zone": what the app and the pictures show, slicers included); or one add-in per visual, each at
+ * its place over the picture of the part ("visuals", Settings › Power BI).
  * Where the add-in cannot run (no Power BI, an old PowerPoint), the picture under it stays.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 import JSZip from "jszip";
 import { filtersOf, parseLink, pbiFilters, reportUrl } from "@shared/links";
-import type { Box } from "@shared/slides";
+import { pageLink, type Box } from "@shared/slides";
 import { row, rows } from "../db";
 import { viewState } from "../capture/browser";
 import { pbi } from "../ms/api";
@@ -16,12 +19,18 @@ import { resolveReport } from "../pbi/resolve";
 import { onPage } from "./places";
 import { visualPlacesOf } from "./zones";
 
+/**
+ * What the add-in keeps for itself around the page it shows (inches; read on a real slide): the closed Filters pane on
+ * its right, its folded bar at the bottom. Its frame is that much larger, so that the page itself falls where it must.
+ */
+export const CHROME = { right: 0.36, bottom: 0.25 };
+
 /** Microsoft advises 25 add-ins at most in a presentation; past a few on one view, the picture reads better. */
 export const MAX_LIVE = 25;
 const MAX_PER_VIEW = 8;
 
 /** One add-in: what it shows, and where in the view (fractions of the view's box). */
-export type LiveView = { at: Box; /** Its place on the page, for its picture (absent: the whole page). */ region?: Box; properties: Record<string, unknown> };
+export type LiveView = { at: Box; /** Its place on the page, for its picture (absent: the whole page). */ region?: Box; properties: Record<string, unknown>; /** How much larger than its picture its frame is (inches). */ grow?: { w: number; h: number } };
 
 const STILL = new Set(["group", "textbox", "shape", "basicShape", "image", "actionButton", "slicer", "advancedSlicerVisual", "listSlicer", "textSlicer", "pageNavigator", "bookmarkNavigator"]);
 
@@ -52,6 +61,26 @@ async function embedConfig(embedUrl?: string) {
   const { value } = await pbi<{ value?: { embedUrl?: string }[] }>("/reports").catch(() => ({ value: [] }));
   return value?.map((r) => configOf(r.embedUrl)).find(Boolean);
 }
+
+/**
+ * A report state (a bookmark: base64 of gzipped JSON) with its Filters pane hidden; undefined when it is not one that
+ * can be read.
+ */
+export function withoutFilterPane(state: string): string | undefined {
+  try {
+    const j = JSON.parse(Buffer.from(gunzipSync(Buffer.from(state, "base64"))).toString("utf8"));
+    const s = j.explorationState ?? j;
+    if (!s || typeof s !== "object" || !("sections" in s || "activeSection" in s)) return undefined;
+    const no = { expr: { Literal: { Value: "false" } } };
+    s.objects = { ...s.objects, merge: { ...s.objects?.merge, outspacePane: [{ properties: { visible: no, expanded: no } }] } };
+    return gzipSync(Buffer.from(JSON.stringify(j))).toString("base64");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The add-in of a whole page (its link; a visual's gives its page), undefined when only a picture is possible. */
+export const livePage = async (url: string) => (await liveViews(pageLink(url)))[0];
 
 /** The add-ins of a slide's view: its page, or the visuals inside `region`. Empty: only a picture is possible. */
 export async function liveViews(url: string, region?: Box): Promise<LiveView[]> {
@@ -99,8 +128,9 @@ export async function liveViews(url: string, region?: Box): Promise<LiveView[]> 
     const v = visuals.find((x) => x.name === link.visual);
     return v ? [{ at: { x: 0, y: 0, w: 1, h: 1 }, properties: properties(v) }] : [];
   }
+  // (A visual's link shows that visual only, whatever lies over it.)
   const places = await visualPlacesOf(url, page.name);
-  const inside = visuals.filter((v) => !STILL.has(v.type)).flatMap((v) => {
+  const inside = visuals.filter((v) => (link.visual ? v.name === link.visual : !STILL.has(v.type))).flatMap((v) => {
     const at = places[v.name] ?? onPage(v, visuals);
     const box = { x: at.x / page.width, y: at.y / page.height, w: v.width / page.width, h: v.height / page.height };
     // Entirely in the part shown (a hair over its edge is fine): a visual cut by the edge stays a picture.
@@ -121,6 +151,21 @@ const extension = (properties: Record<string, unknown>) => `<?xml version="1.0" 
 /** The name of the picture an add-in replaces (server/slides/render.ts names it so). */
 export const liveName = (n: number) => `Power BI live ${n}`;
 
+/** The same picture on several slides (a report page) kept once in the file. */
+async function shareMedia(zip: JSZip) {
+  const first = new Map<string, string>();
+  const same = new Map<string, string>();
+  for (const path of Object.keys(zip.files).filter((p) => /^ppt\/media\/[^/]+$/.test(p) && !zip.files[p].dir)) {
+    const hash = `${path.split(".").pop()}:${createHash("sha256").update(await zip.file(path)!.async("nodebuffer")).digest("hex")}`;
+    const known = first.get(hash);
+    if (known) same.set(path.split("/").pop()!, known.split("/").pop()!), zip.remove(path);
+    else first.set(hash, path);
+  }
+  if (!same.size) return;
+  for (const path of Object.keys(zip.files).filter((p) => p.endsWith(".rels")))
+    zip.file(path, (await zip.file(path)!.async("string")).replace(/(\/media\/)([^"/]+)"/g, (all, dir, name) => (same.has(name) ? `${dir}${same.get(name)}"` : all)));
+}
+
 /** Puts the add-ins in the PowerPoint: each takes the place of its picture, which becomes what it shows until it loads. */
 export async function withLive(pptx: Uint8Array, live: LiveView[]): Promise<Buffer> {
   if (!live.length) return Buffer.from(pptx);
@@ -136,7 +181,8 @@ export async function withLive(pptx: Uint8Array, live: LiveView[]): Promise<Buff
       const media = pic.match(/r:embed="([^"]+)"/)?.[1];
       const image = rels.match(new RegExp(`<Relationship [^>]*Id="${media}"[^>]*>`))?.[0].match(/Target="([^"]+)"/)?.[1];
       const off = pic.match(/<a:off [^>]*\/>/)?.[0];
-      const ext = pic.match(/<a:ext c[^>]*\/>/)?.[0];
+      const grow = live[n]?.grow;
+      const ext = pic.match(/<a:ext c[^>]*\/>/)?.[0]?.replace(/c([xy])="(\d+)"/g, (_, a, v) => `c${a}="${Number(v) + Math.round((a === "x" ? (grow?.w ?? 0) : (grow?.h ?? 0)) * 914400)}"`);
       if (!live[n] || !id || !image || !off || !ext) return pic;
       changed = true;
       const part = `webextension${n + 1}.xml`;
@@ -147,6 +193,7 @@ export async function withLive(pptx: Uint8Array, live: LiveView[]): Promise<Buff
     });
     if (changed) (zip.file(path, slide), zip.file(relsPath, rels));
   }
+  await shareMedia(zip);
   const types = "[Content_Types].xml";
   const parts = Object.keys(zip.files).filter((p) => /^ppt\/webextensions\/[^/]+\.xml$/.test(p));
   zip.file(types, (await zip.file(types)!.async("string")).replace("</Types>", `${parts.map((p) => `<Override PartName="/${p}" ContentType="application/vnd.ms-office.webextension+xml"/>`).join("")}</Types>`));

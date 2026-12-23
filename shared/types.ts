@@ -82,7 +82,7 @@ export type PublicSettings = {
     maiaWeb: { envSet: boolean; expiresAt?: number; user?: string };
     claudeCode: { baseUrl: string; headers: string; keyHelper: string; keySet: boolean };
   };
-  powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number };
+  powerbi: { maxRows: number; timeoutMs: number; concurrency: number; cacheMs: number; pptx: "zone" | "visuals" };
   /** Confluence (pages as documents): its address and email; whether the API token is set. */
   confluence: { url: string; email: string; keySet: boolean };
   /** Settings given by the .env file (the values a reset goes back to). */

@@ -1,7 +1,7 @@
 /** Power BI reports as folders of PBIR files. */
 export const BUILDER = `# Power BI report folders (<Name>.Report)
 
-A report the user builds or changes is a \`.Report\` folder of PBIR JSON files (a Power BI project: they open the .pbip in Power BI Desktop, edit it in the tab, or export a .pbix); its tab shows it as Power BI draws it. create_document type builder makes a new one on a semantic model of the Library. The report IS its files; everything Power BI Desktop allows is there. The semantic model is never changed.
+A report the user builds or changes is a \`.Report\` folder of PBIR JSON files (a Power BI project: they open the .pbip in Power BI Desktop, edit it in the tab, or export a .pbix); its tab shows it as Power BI draws it. create_document type builder makes a new one on a semantic model of the Library. The report IS its files; everything Power BI Desktop allows is there. The semantic model is never changed. When the project is that folder itself, its report is <Name>.Report all the same (list_files shows it).
 
 Work fast, with little reading:
 - Use these tools, not the plain file tools, for the files inside a .Report folder (they check them). report_outline first (pages, visuals: type, title, name, place, fields; report measures; bookmarks); it is often enough to write. Then read_report_files in as FEW calls as possible: every file you need in one call, patterns for many files with a pointer for the part you need (definition/pages/<page>/visuals/*/visual.json with "/visual/objects", definition/bookmarks/*.bookmark.json with "/explorationState/sections"). Never read files one by one, nor a value you can see in the outline. The model's fields with sql (model_column, measure) when needed.

@@ -1,6 +1,6 @@
 /** What makes a layout serve any report: texts and lists that fit, marks drawn around the visuals named. */
 import { expect, test } from "bun:test";
-import { GOLD, GREEN, parseSlides, resolveSlide, type Drawn, type Template } from "@shared/slides";
+import { GOLD, GREEN, parseSlides, resolveSlide, viewProblems, type Drawn, type Template } from "@shared/slides";
 import { matchPlaces, onPage } from "../../server/slides/places";
 
 const PAGE = "https://app.powerbi.com/groups/me/reports/11111111-1111-1111-1111-111111111111/page";
@@ -49,4 +49,26 @@ test("Grouped visuals are placed on the page, two alike in two groups apart", ()
   const same = { x: 0, y: 0, w: 50, h: 20 };
   const drawn = [{ x: 10, y: 10, w: 50, h: 20, hx: 10, hy: 10 }, { x: 10, y: 300, w: 50, h: 20, hx: 10, hy: 300 }];
   expect(matchPlaces([{ name: "one", ...same }, { name: "two", ...same }], drawn)).toEqual({ moved: { one: { x: 10, y: 10 }, two: { x: 10, y: 300 } }, missing: 0 });
+});
+
+test("A report explained badly is refused: too large to be read, not on the page, placed or framed by hand", () => {
+  const size = { w: 1920, h: 1080 };
+  const zones = { [PAGE]: { page: size }, [`${PAGE}/wide`]: { page: size, box: { x: 0, y: 0.1, w: 1, h: 0.2 } }, [`${PAGE}/left`]: { page: size, box: { x: 0, y: 0.1, w: 0.4, h: 0.4 } } };
+  const problems = (md: string) => viewProblems(legend, parseSlides(`template: legend\n\n# T\n${md}`)[0], zones).join(" | ");
+  expect(problems(`${PAGE}\n\n### A\n@visual: left\nText`)).toBe("");
+  expect(problems(`${PAGE}\n\n### A\n@visual: wide\nText`)).toMatch(/45 % of its size.*1440 × 960 px at most/);
+  expect(problems(`${PAGE}\n\n### A\n@visual: left, nope\nText`)).toMatch(/not on this report page: nope/);
+  expect(problems(`@view 5,1,3,2 ${PAGE}/left\n\n### A\n@num: 1\nText`)).toMatch(/placed with @view/);
+  expect(problems(`${PAGE}\n![](marks.svg)\n\n### A\n@visual: left\nText`)).toMatch(/SVG/);
+});
+
+test("The part shown and a frame may be given in page pixels; neighbours' frames keep apart", () => {
+  const size = { w: 1000, h: 500 };
+  const zones = { [PAGE]: { page: size } };
+  const out = resolveSlide(legend, parseSlides(`template: legend\ncrop: 0,0,500,250\n\n# T\n${PAGE}\n\n### A\n@zone: 100,50,100,100\nText\n\n### B\n@zone: 200,50,100,100\nText`)[0], zones);
+  const view = out.find((d) => d.type === "powerbi") as Extract<Drawn, { type: "powerbi" }>;
+  expect(view.region).toEqual({ x: 0, y: 0, w: 0.5, h: 0.5 });
+  const [a, b] = out.filter((d): d is Extract<Drawn, { type: "shape" }> => d.type === "shape" && !!d.over && d.shape === "rect");
+  expect(a.x).toBeCloseTo(view.x + view.w * 0.2, 3);
+  expect(b.x - a.x - a.w).toBeCloseTo(4 / 96, 3);
 });

@@ -165,7 +165,7 @@ export async function projectRoutes(req: Request, url: URL): Promise<Response | 
   if (what === "undo" && m === "POST") return json(await undoRevision(project, (await req.json()) as { revision?: number }));
   if (what === "export" && m === "GET") {
     const e = await exportDocument(project, need(), (url.searchParams.get("format") ?? undefined) as ExportFormat | undefined, url.searchParams.get("views") === "pictures" ? "pictures" : "live");
-    return new Response(e.data as unknown as BodyInit, { headers: { "Content-Type": e.type, "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(e.name)}`, "Cache-Control": "no-store" } });
+    return new Response(e.data as unknown as BodyInit, { headers: { "Content-Type": e.type, "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(e.name)}`, "Cache-Control": "no-store", ...(e.warnings.length && { "X-Warnings": encodeURIComponent(e.warnings.join("; ")) }) } });
   }
   // A Word, PowerPoint, old Excel… file as markdown (to look at).
   if (what === "markdown" && m === "GET") {

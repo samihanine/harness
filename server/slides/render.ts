@@ -10,13 +10,14 @@ import { projectRow, resolvePath } from "../projects";
 import JSZip from "jszip";
 import PptxGenJS from "pptxgenjs";
 import { filtersOf, parseLink, pbiFilters } from "@shared/links";
-import { deckHtml, fitIn, pageLink, parseSlides, resolveSlide, slideHtml, SLIDE, templateOf, zoneKeys, type Box, type Drawn, type Template, type TextStyle, type Zones } from "@shared/slides";
+import { deckHtml, fitIn, isVisualLink, pageLink, parseSlides, resolveSlide, slideHtml, SLIDE, templateOf, zoneKeys, type Box, type Drawn, type Template, type TextStyle, type Zones } from "@shared/slides";
 import { capturePage, captureReport, cropPicture, rasterize, renderHtml, renderPdfOf } from "../capture/browser";
 import { readStoredFile } from "../files";
 import { staticFile } from "../static";
 import { resolveReport } from "../pbi/resolve";
 import { layoutMedia } from "../presenter/deck";
-import { liveName, liveViews, MAX_LIVE, withLive, type LiveView } from "./live";
+import { settings } from "../settings";
+import { CHROME, liveName, livePage, liveViews, MAX_LIVE, withLive, type LiveView } from "./live";
 import { imageSize } from "./places";
 import { zonesOf } from "./zones";
 
@@ -108,6 +109,14 @@ const reportOf = async (url: string) => {
   return { ref: { id: r.id, groupId: r.groupId, appId: r.appId }, link: l! };
 };
 
+/** The visuals a page's last picture was taken without (still loading), by page. */
+const unfinished = new Map<string, string[]>();
+/** What the pictures of a deck's report pages lack, in words (none: nothing). */
+export function lateVisuals(slides: { powerbi: string[]; views: { url: string }[] }[]): string[] {
+  const pages = new Set(slides.flatMap((c) => [...c.powerbi, ...c.views.map((v) => v.url)]).map(pageLink));
+  return [...pages].flatMap((p) => (unfinished.has(p) ? [`${unfinished.get(p)!.join(", ")} (page ${parseLink(p)?.page ?? p}) had not finished loading in Power BI when pictured`] : []));
+}
+
 /** A whole report page (its link; a visual's link gives its page), pictured once for all its slides. */
 export function pagePicture(url: string, since = 0): Promise<Buffer> {
   const page = pageLink(url);
@@ -116,7 +125,11 @@ export function pagePicture(url: string, since = 0): Promise<Buffer> {
     // The page's size from the report's structure (when it reads): the frame is laid out before the page draws.
     const size = (await zonesOf([page]).catch(() => ({}) as Zones))[page]?.page;
     try {
-      return (await capturePage(ref, { page: link.page ? decodeURIComponent(link.page) : undefined, size, filters: pbiFilters(filtersOf(page)) })).png;
+      const shot = await capturePage(ref, { page: link.page ? decodeURIComponent(link.page) : undefined, size, filters: pbiFilters(filtersOf(page)) });
+      // A visual that did not finish is said, never passed for a good picture; the page is taken again next time.
+      if (shot.notDrawn?.length) unfinished.set(page, shot.notDrawn.map((v: { title?: string; type: string }) => v.title ?? v.type)), setTimeout(() => (pagePictures.delete(page), cuts.clear()), 60_000).unref?.();
+      else unfinished.delete(page);
+      return shot.png;
     } catch (e) {
       throw new Error(`Could not picture the Power BI page: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -253,9 +266,68 @@ function stacked(drawn: Drawn[]) {
   return [...drawn.slice(0, first), ...drawn.filter(covers), ...drawn.slice(first).filter((d, i) => !covers(d, i + first))];
 }
 
+type Slide = ReturnType<PptxGenJS["addSlide"]>;
+/**
+ * A part of a report page as the live page itself: placed so that the part falls exactly on `box`, the rest off the
+ * slide or under masks of the slide's color. Drawn before everything else on the slide, which then lies over it.
+ */
+export function addZone(slide: Slide, addins: LiveView[], o: { view: LiveView; png: Buffer; box: Box; region?: Box; background?: string; masks?: boolean }) {
+  const r = o.region ?? { x: 0, y: 0, w: 1, h: 1 };
+  const page = { x: o.box.x - (r.x / r.w) * o.box.w, y: o.box.y - (r.y / r.h) * o.box.h, w: o.box.w / r.w, h: o.box.h / r.h };
+  slide.addImage({ data: `data:image/png;base64,${o.png.toString("base64")}`, ...page, objectName: liveName(addins.length) });
+  addins.push({ ...o.view, grow: { w: CHROME.right, h: CHROME.bottom } });
+  if (o.masks === false) return;
+  // A little wider than the page: its own edges are covered too.
+  const [x0, y0] = [Math.max(0, page.x - 0.04), Math.max(0, page.y - 0.04)];
+  const [x1, y1] = [Math.min(SLIDE.w, page.x + page.w + CHROME.right + 0.04), Math.min(SLIDE.h, page.y + page.h + CHROME.bottom + 0.04)];
+  const b = o.box;
+  // (The two sides are full height: no thin line of the report shows between two masks.)
+  const masks = [
+    { x: x0, y: y0, w: x1 - x0, h: b.y - y0 },
+    { x: x0, y: b.y + b.h, w: x1 - x0, h: y1 - b.y - b.h },
+    { x: x0, y: y0, w: b.x - x0, h: y1 - y0 },
+    { x: b.x + b.w, y: y0, w: x1 - b.x - b.w, h: y1 - y0 },
+  ];
+  masks.forEach((m, i) => m.w > 0.005 && m.h > 0.005 && slide.addShape("rect", { ...m, fill: { color: hex(o.background ?? "#FFFFFF") }, line: { type: "none" } as never, objectName: `Report mask ${i + 1}` }));
+}
+
+async function captured(take: () => Promise<Buffer>) {
+  try {
+    return await take();
+  } catch (e) {
+    throw new Error(`Could not capture Power BI for the presentation: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+const meets = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+/**
+ * The live page goes under the whole slide: what the layout draws behind the view (a panel) is cut around it, so that it
+ * does not hide it. Undefined when that is not possible (a picture behind the view, two views).
+ */
+function aroundZone(drawn: Drawn[]): { view: Extract<Drawn, { type: "powerbi" }>; rest: Drawn[] } | undefined {
+  const at = drawn.findIndex((d) => d.type === "powerbi");
+  const view = drawn[at];
+  if (view?.type !== "powerbi" || drawn.some((d, i) => i !== at && d.type === "powerbi") || (isVisualLink(view.url) && !view.region)) return undefined;
+  const rest: Drawn[] = [];
+  for (const [i, d] of drawn.entries()) {
+    if (i === at) continue;
+    const behind = i < at && d.type !== "powerbi" && meets(d, view);
+    if (!behind || (d.type === "shape" && !d.fill) || (d.type === "text" && !d.fill)) rest.push(d);
+    else if (d.type !== "shape") return undefined;
+    else {
+      const [r, b] = [view.x + view.w, view.y + view.h];
+      const strips = [{ x: d.x, y: d.y, w: d.w, h: view.y - d.y }, { x: d.x, y: b, w: d.w, h: d.y + d.h - b }, { x: d.x, y: Math.max(d.y, view.y), w: view.x - d.x, h: Math.min(b, d.y + d.h) - Math.max(d.y, view.y) }, { x: r, y: Math.max(d.y, view.y), w: d.x + d.w - r, h: Math.min(b, d.y + d.h) - Math.max(d.y, view.y) }];
+      for (const s of strips) if (s.w > 0.005 && s.h > 0.005) rest.push({ ...s, type: "shape", shape: "rect", fill: d.fill });
+      if (d.line) rest.push({ ...d, fill: undefined, shadow: undefined });
+    }
+  }
+  return { view, rest };
+}
+
 /** `live`: the Power BI views as Power BI's add-in (else pictures only). */
-export async function deckPptx(markdown: string, templates: Template[], title = "Presentation", { live = true } = {}): Promise<Buffer> {
+export async function deckPptx(markdown: string, templates: Template[], title = "Presentation", { live = true, mode }: { live?: boolean; mode?: "zone" | "visuals" } = {}): Promise<Buffer> {
   const addins: LiveView[] = [];
+  const zoned = live && (mode ?? (await settings()).powerbi.pptx) === "zone";
   const pptx = new PptxGenJS();
   pptx.defineLayout({ name: "WIDE", width: SLIDE.w, height: SLIDE.h });
   pptx.layout = "WIDE";
@@ -266,7 +338,15 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
     const t = templateOf(templates, c.template);
     const slide = pptx.addSlide();
     if (t.background) slide.background = { color: hex(t.background) };
-    for (const d of stacked(resolveSlide(t, c, zones))) {
+    let drawn = stacked(resolveSlide(t, c, zones));
+    const zone = zoned ? aroundZone(drawn) : undefined;
+    const page = zone && (await livePage(zone.view.url).catch(() => undefined));
+    if (zone && page) {
+      const { view } = zone;
+      drawn = zone.rest;
+      addZone(slide, addins, { view: page, png: await captured(() => pagePicture(view.url)), box: view.region ? view : view.page ? fitIn(view, view.page) : view, region: view.region, background: t.background });
+    }
+    for (const d of drawn) {
       const box = { x: d.x, y: d.y, w: Math.max(0.01, d.w), h: Math.max(0.01, d.h) };
       if (d.type === "shape") {
         if (d.shape === "line") slide.addShape("line", { ...box, h: 0, line: { color: hex(d.line?.color ?? d.fill), width: d.line?.width ?? 1 } });
@@ -295,9 +375,7 @@ export async function deckPptx(markdown: string, templates: Template[], title = 
         const mime = /svg|webp|avif/.test(b.mime) ? "image/png" : b.mime;
         slide.addImage({ data: `data:${mime};base64,${data.toString("base64")}`, ...placed(data, box, d.fit), ...(d.round && { rounding: true }) });
       } else {
-        let png: Buffer;
-        try { png = await powerbiPicture(d.url, d.region); }
-        catch (e) { throw new Error(`Could not capture Power BI for the presentation: ${e instanceof Error ? e.message : String(e)}`); }
+        const png = await captured(() => powerbiPicture(d.url, d.region));
         // A view that cannot be live stays a picture (its report not in the library, too many visuals).
         const views = live ? await liveViews(d.url, d.region).catch(() => []) : [];
         const fits = addins.length + views.length <= MAX_LIVE ? views : [];
