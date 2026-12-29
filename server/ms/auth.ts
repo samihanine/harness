@@ -58,6 +58,13 @@ export async function accessToken(service: Service, signal?: AbortSignal): Promi
   return t.access_token;
 }
 
+/** The account a token is for: its Entra id (the id of the user in Graph) and name. */
+export async function tokenAccount(service: Service): Promise<{ id: string; displayName: string }> {
+  const claims = JSON.parse(Buffer.from((await accessToken(service)).split(".")[1] ?? "", "base64url").toString() || "{}") as { oid?: string; name?: string };
+  if (!claims.oid) throw new Error("The Microsoft sign-in does not say whose it is: sign in again.");
+  return { id: claims.oid, displayName: claims.name ?? "" };
+}
+
 /** The Power BI token and its expiry, for the browser's embeds. */
 export async function embedToken() {
   const token = await accessToken("powerbi");

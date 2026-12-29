@@ -113,8 +113,9 @@ executable (the app, the headless browser's scripts and the template's pictures 
   the project's instructions and Library items. A linked chat is shown in the project (violet, first, `?t=<row>`, read
   only: `src/features/teams/`), answered only when `enabled` (off when linked), within the hourly limit. Its files are
   made in the project's `Teams/<chat>` folder; the project's own files are read with `project_files` only when allowed
-  (`can_files`); files reach the chat only through `attach_document`. No script there. Check:
-  `scripts/checks/teams-mock.ts`.
+  (`can_files`); files reach the chat only through `attach_document`. No script there. Who the user is
+  comes from their token (never `/me`, which Graph throttles); a chat's messages are read once for the loop and the screen.
+  Check: `scripts/checks/teams-mock.ts`, `teams-reading.test.ts`.
 - The address holds the conversation or the project (`?c=…`, `?p=…`, a Teams chat `?t=…`, `src/lib/address.ts`). The browser follows a
   project's folder (`src/lib/projects.ts`: another program's changes are shown within seconds; a text being edited is
   never overwritten: a conflict is said).

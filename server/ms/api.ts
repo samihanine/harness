@@ -1,5 +1,5 @@
 /** The Microsoft REST APIs (Power BI, Fabric, Graph), called by the server with the signed-in user's tokens. */
-import { accessToken, type Service } from "./auth";
+import { accessToken, tokenAccount, type Service } from "./auth";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const BASES: Record<Service, string> = {
@@ -24,18 +24,22 @@ export async function request(service: Service, path: string, init: RequestInit 
   return fetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
 }
 
-/** One JSON call. Throttling is retried; Fabric long-running operations (202 + Location) are awaited. */
-export async function call<T = any>(service: Service, path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+/** One JSON call. Throttling is retried (unless Microsoft asks to wait more than `maxWait` seconds); Fabric long-running operations (202 + Location) are awaited. */
+export async function call<T = any>(service: Service, path: string, method = "GET", body?: unknown, signal?: AbortSignal, maxWait = Infinity): Promise<T> {
   const send = (u: string, m = "GET", b?: unknown) => request(service, u, { method: m, signal, ...(b !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }) });
+  // How long Microsoft asks to wait (seconds), told to the caller when the call fails.
+  let retryAfter: number | undefined;
   // A deadline reached (the caller's signal) says which call and why, not a bare "The operation was aborted".
   const late = (status?: number) =>
-    Object.assign(new Error(`Microsoft ${service === "powerbi" ? "Power BI" : service === "graph" ? "Graph" : "Fabric"} did not answer in time (${method} ${path.split("?")[0]}${status ? `, still busy: status ${status}` : ""})`), { status: 504, transient: true });
+    Object.assign(new Error(`Microsoft ${service === "powerbi" ? "Power BI" : service === "graph" ? "Graph" : "Fabric"} did not answer in time (${method} ${path.split("?")[0]}${status ? `, still busy: status ${status}` : ""})`), { status: 504, transient: true, retryAfter });
   const sendOrLate = (u: string, m = "GET", b?: unknown) => send(u, m, b).catch((e) => Promise.reject(signal?.aborted ? late() : e));
   let response = await sendOrLate(path, method, body);
   const safe = method === "GET" || method === "PATCH";
   for (let i = 0; i < 4 && (response.status === 429 || (safe && [409, 500, 502, 503, 504].includes(response.status))); i++) {
+    retryAfter = Number(response.headers.get("retry-after")) || undefined;
+    if ((retryAfter ?? 0) > maxWait) break;
     try {
-      await sleep((Number(response.headers.get("retry-after")) || 2 ** i) * 1000, undefined, { signal });
+      await sleep((retryAfter ?? 2 ** i) * 1000, undefined, { signal });
     } catch (e) {
       throw signal?.aborted ? late(response.status) : e;
     }
@@ -61,13 +65,16 @@ export async function call<T = any>(service: Service, path: string, method = "GE
   } catch {
     json = text;
   }
-  if (!response.ok) throw errorOf(service, response.status, text, json);
+  if (!response.ok) throw Object.assign(errorOf(service, response.status, text, json), { retryAfter: Number(response.headers.get("retry-after")) || undefined });
   return json as T;
 }
 
 export const pbi = <T = any>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => call<T>("powerbi", path, method, body, signal);
 export const fabric = <T = any>(path: string, method?: string, body?: unknown) => call<T>("fabric", path, method, body);
-export const graph = <T = any>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => call<T>("graph", path, method, body, signal);
+export const graph = <T = any>(path: string, method?: string, body?: unknown, signal?: AbortSignal, maxWait?: number) => call<T>("graph", path, method, body, signal, maxWait);
+
+/** The signed-in user as Graph knows them, read in their token: /me is throttled, and only told that. */
+export const signedInAccount = () => tokenAccount("graph");
 
 export const scope = (groupId?: string) => (groupId ? `/groups/${groupId}` : "");
 

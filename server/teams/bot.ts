@@ -68,6 +68,21 @@ let lastLook: string | undefined;
 /** When each chat is looked at next: they are spread over the interval instead of all asked at once. */
 const nextDue = new Map<string, number>();
 const persist = persistAll;
+/** What is said while Microsoft asks to wait. */
+let waiting: string | undefined;
+/** The last messages read of each chat, shared by the watching loop and the conversation shown in the app: Graph is asked once. */
+const reads = new Map<string, { at: number; list: Promise<TeamsMessage[]> }>();
+function readChat(chatId: string, maxAge = 0): Promise<TeamsMessage[]> {
+  const kept = reads.get(chatId);
+  if (kept && Date.now() - kept.at < maxAge) return kept.list;
+  const read = { at: Date.now(), list: teamsApi().messages(chatId, 50) };
+  reads.set(chatId, read);
+  read.list.catch(() => {
+    // What was read before stays shown while Microsoft asks to wait.
+    if (reads.get(chatId) === read) kept ? reads.set(chatId, kept) : reads.delete(chatId);
+  });
+  return read.list;
+}
 
 async function status() {
   const used = state.replies.filter((t) => Date.now() - t < 3600_000);
@@ -111,7 +126,7 @@ async function adopt(next: TeamsConfig, enabling?: boolean) {
   config = next;
   const now = new Date().toISOString();
   // A chat that leaves is forgotten; one that arrives (or one watched for the first time): only the messages from now on.
-  for (const c of before) if (!config.chats.some((x) => x.id === c)) (delete state.chats[c], errors.delete(c));
+  for (const c of before) if (!config.chats.some((x) => x.id === c)) (delete state.chats[c], errors.delete(c), reads.delete(c));
   for (const c of config.chats) {
     if (!before.includes(c.id)) state.chats[c.id] = { lastTime: now, seen: [] };
     // Answers turned on: to the messages from now on, not to those sent meanwhile.
@@ -153,8 +168,13 @@ async function setChat(link: string) {
 /** Teams' own HTML of a message and what goes with it, for the conversation shown in the app (the latest, or those before a time). */
 async function messages(chatId: string, before?: string): Promise<ChatMessage[]> {
   if (!config.chats.some((c) => c.id === chatId)) throw new Error("This chat is not linked to this assistant.");
-  const api = teamsApi();
-  const [me, list] = await Promise.all([signedIn(api), api.messages(chatId, 50, undefined, before)]);
+  // The latest ones are those the watching loop just read, or the last known ones while Microsoft asks to wait.
+  const maxAge = Date.now() < pausedUntil ? Infinity : config.checkSeconds * 1000;
+  const [me, list] = await Promise.all([teamsApi().me(), before ? teamsApi().messages(chatId, 50, undefined, before) : readChat(chatId, maxAge).catch((e) => {
+    if (!throttled(e)) throw e;
+    const until = wait(e);
+    return reads.get(chatId)?.list ?? Promise.reject(new Error(until));
+  })]);
   return list
     .filter((m) => m.messageType === "message" && !m.deletedDateTime)
     .sort((a, b) => a.createdDateTime.localeCompare(b.createdDateTime) || a.id.localeCompare(b.id))
@@ -194,13 +214,12 @@ async function tick(only?: Set<string>) {
     busyChats.add(chat.id);
     try {
       const error = await tickChat(chat.id, chat.name ?? chat.id);
-      if (error) errors.set(chat.id, error);
+      // Asked to wait is not a failure: the messages come with the next reading.
+      if (error?.startsWith(LIMITED)) waiting = error;
+      else if (error) errors.set(chat.id, error);
       else errors.delete(chat.id);
-      if (error && THROTTLED.test(error)) {
-        pause = Math.min(120_000, pause ? pause * 2 : 15_000);
-        pausedUntil = Date.now() + pause;
-      } else if (!error) pause = 0;
-      if (bots.has(id) && config.enabled) state.status = errors.size ? `error: ${[...errors].map(([k, v]) => (config.chats.length > 1 ? `${config.chats.find((c) => c.id === k)?.name ?? k}: ${v}` : v)).join("; ")}` : "watching";
+      if (!error) (pause = 0, waiting = undefined);
+      if (bots.has(id) && config.enabled) state.status = errors.size ? `error: ${[...errors].map(([k, v]) => (config.chats.length > 1 ? `${config.chats.find((c) => c.id === k)?.name ?? k}: ${v}` : v)).join("; ")}` : (waiting ?? "watching");
     } finally {
       answeringChats.delete(chat.id);
       busyChats.delete(chat.id);
@@ -217,14 +236,13 @@ async function tickChat(chatId: string, label: string): Promise<string | undefin
   const current = () => bots.has(id) && state.chats[chatId] === cs && JSON.stringify(config) === startingConfig;
   try {
     // The newest messages directly: the chat's lastMessagePreview can lag tens of seconds behind.
-    const account = signedIn(api);
-    const latest = await api.messages(chatId, 30);
+    const latest = await readChat(chatId);
     if (!current()) return;
     lastLook = new Date().toISOString();
     const last = latest.reduce<TeamsMessage | undefined>((a, m) => (!a || m.createdDateTime > a.createdDateTime ? m : a), undefined);
     if (!last || last.id === cs.lastPreview) return;
     const recent = latest.filter((m) => m.messageType === "message" && !m.deletedDateTime).sort((a, b) => a.createdDateTime.localeCompare(b.createdDateTime) || a.id.localeCompare(b.id));
-    const me = await account;
+    const me = await teamsApi().me();
     if (!current()) return;
     const fresh = recent.filter((m) => {
       const text = messageText(m);
@@ -254,7 +272,7 @@ async function tickChat(chatId: string, label: string): Promise<string | undefin
     cs.lastPreview = last.id;
     await persist();
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message = throttled(e) ? wait(e) : e instanceof Error ? e.message : String(e);
     const last = [...state.log].reverse().find((l) => l.chat === label);
     if (last && !last.reply && !last.skipped) last.error ??= message;
     await persist().catch((error) => console.error("Could not save messenger state:", error));
@@ -513,32 +531,19 @@ return {
 
 type Bot = ReturnType<typeof makeBot>;
 const bots = new Map<string, Bot>();
-// The signed-in account (its id only tells which messages are the user's own) never changes in practice: it is kept on disk and
-// in memory, and /me (which Graph throttles, and can take many seconds) is only refreshed in the background every 10 minutes,
-// never waited for once an account is known — reading the messages does not depend on it.
-type Account = { id: string; displayName?: string };
-let savedAccount: Account | undefined;
-const accounts = new WeakMap<object, { at: number; account: Promise<Account>; value?: Account }>();
-function signedIn(api: ReturnType<typeof teamsApi>): Promise<Account> {
-  const cached = accounts.get(api);
-  if (cached && Date.now() - cached.at < 10 * 60_000) return cached.account;
-  const known = cached?.value ?? savedAccount;
-  const fetched = api.me().then((a) => {
-    if (savedAccount?.id !== a.id) { savedAccount = a; void persistAll().catch(() => undefined); }
-    return a;
-  });
-  const entry: { at: number; account: Promise<Account>; value?: Account } = { at: Date.now(), account: known ? Promise.resolve(known) : fetched, value: known };
-  accounts.set(api, entry);
-  fetched.then((a) => { entry.value = a; entry.account = Promise.resolve(a); }, () => {
-    if (known) entry.at = Date.now() - 9 * 60_000; // refresh failed: the known account stays, tried again in a minute
-    else if (accounts.get(api) === entry) accounts.delete(api);
-  });
-  return entry.account;
-}
 /** Graph throttling (429) or not answering: every chat waits, longer each time, instead of asking again at once. */
-const THROTTLED = /\b429\b|throttl|still busy|did not answer in time/i;
+const throttled = (e: unknown) => (e as { status?: number })?.status === 429 || /\b429\b|throttl|still busy|did not answer in time/i.test(e instanceof Error ? e.message : String(e));
+const LIMITED = "Microsoft limits the requests";
 let pausedUntil = 0;
 let pause = 0;
+/** Says when the chats are read again. */
+function wait(e: unknown) {
+  // As long as Microsoft asks (10 minutes at most), at least longer than the last time.
+  pause = Math.min(120_000, pause ? pause * 2 : 15_000);
+  const asked = Math.min(600, (e as { retryAfter?: number })?.retryAfter ?? 0) * 1000;
+  pausedUntil = Math.max(pausedUntil, Date.now() + Math.max(pause, asked));
+  return `${LIMITED}: the chats are read again at ${new Date(pausedUntil).toLocaleTimeString("fr-FR")}.`;
+}
 
 /* --------------------------------- Settings in rows --------------------------------- */
 
@@ -582,8 +587,7 @@ async function load() {
   loading ??= (async () => {
     const f = Bun.file(FILE);
     if (await f.exists()) {
-      const saved = await f.json() as { account?: Account; states?: Record<string, Partial<State>> };
-      savedAccount = saved.account;
+      const saved = await f.json() as { states?: Record<string, Partial<State>> };
       savedStates = saved.states ?? {};
     }
     // Each belongs to a project: one of its own when it has none yet.
@@ -613,7 +617,7 @@ async function persistAll() {
     await mkdir(DATA_DIR, { recursive: true });
     const tmp = `${FILE}.${crypto.randomUUID()}.tmp`;
     for (const b of bots.values()) savedStates[b.data().id] = b.data().state;
-    const text = JSON.stringify({ account: savedAccount, states: savedStates }, null, 1);
+    const text = JSON.stringify({ states: savedStates }, null, 1);
     try {
       await Bun.write(tmp, text);
       // Windows refuses the rename while another program (antivirus, editor) holds the file: tried again, then written in place.

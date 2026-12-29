@@ -73,6 +73,7 @@ export function ProjectTeams({ project }: { project: number }) {
         </form>
         {error && <ErrorBox>{error}</ErrorBox>}
         {s?.status?.startsWith("error") && <ErrorBox>{s.status}</ErrorBox>}
+        {s?.status?.startsWith("Microsoft limits") && <p className="text-[12.5px] text-muted-foreground">{s.status}</p>}
       </div>
       {s && c && (
         <>

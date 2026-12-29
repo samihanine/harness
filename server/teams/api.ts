@@ -3,7 +3,7 @@
  * (group and one-to-one), a chat's last message (one light call, every few seconds), its messages, their
  * pictures, and sending a message (with a GIF shown from its public OneDrive link). Replaceable for the checks (a fake chat).
  */
-import { graph, request } from "../ms/api";
+import { graph, request, signedInAccount } from "../ms/api";
 import type { AttachmentData } from "./documents";
 
 export type TeamsMessage = { id: string; createdDateTime: string; messageType: string; deletedDateTime?: string | null; lastEditedDateTime?: string | null; from?: { user?: { id: string; displayName: string } | null; application?: { displayName?: string } | null } | null; body: { contentType: string; content: string }; attachments?: { contentType: string; name?: string; contentUrl?: string; /** A quoted message: JSON. */ content?: string | null }[]; mentions?: { mentioned?: { user?: { displayName?: string } } }[] };
@@ -12,7 +12,8 @@ export type ReplyRef = { id: string; sender: string; senderId: string; preview: 
 export type TeamsChat = { id: string; topic?: string | null; chatType: string; members?: { displayName?: string; userId?: string | null }[]; "members@odata.nextLink"?: string; lastMessagePreview?: { id: string; createdDateTime: string; body?: { content?: string } } | null };
 
 export type TeamsApi = {
-  me(signal?: AbortSignal): Promise<{ id: string; displayName: string }>;
+  /** The signed-in user (no call: read in the token). */
+  me(): Promise<{ id: string; displayName: string }>;
   chat(chatId: string, signal?: AbortSignal): Promise<TeamsChat>;
   lastMessage(chatId: string): Promise<{ id: string; createdDateTime: string } | undefined>;
   /** The latest messages, or those sent before a time. */
@@ -59,8 +60,8 @@ export async function referenceOf(itemId: string) {
 /** Upload and grant read access only to the actual chat members, not the whole organisation. */
 async function hostAttachments(chatId: string, attachments: AttachmentData[]) {
   if (!attachments.length) return [];
-  // Not the 20 s of the chat's watching loop: /me and the members can take long, and Graph throttling is retried.
-  const [chat, me, folder] = await Promise.all([graphApi.chat(chatId, AbortSignal.timeout(90_000)), graphApi.me(AbortSignal.timeout(90_000)), attachmentFolder()]);
+  // Not the 20 s of the chat's watching loop: the members can take long, and Graph throttling is retried.
+  const [chat, me, folder] = await Promise.all([graphApi.chat(chatId, AbortSignal.timeout(90_000)), graphApi.me(), attachmentFolder()]);
   if (!chat.members?.length || chat["members@odata.nextLink"] || chat.members.some((m) => !m.userId)) throw new Error("Cannot determine every chat member; the files were not shared.");
   const recipients = [...new Set(chat.members.map((m) => m.userId!).filter((id) => id !== me.id))].map((objectId) => ({ objectId }));
   const result: { id: string; name: string; contentUrl: string; contentType: "reference" }[] = [];
@@ -164,14 +165,14 @@ export async function renewGifLinks() {
   return renewed;
 }
 const graphApi: TeamsApi = {
-  me: (signal) => graph("/me?$select=id,displayName", undefined, undefined, signal ?? AbortSignal.timeout(20_000)),
+  me: signedInAccount,
   chat: (chatId, signal) => graph(`/chats/${encodeURIComponent(chatId)}?$expand=members`, undefined, undefined, signal ?? AbortSignal.timeout(20_000)),
   async lastMessage(chatId) {
     const r = await graph(`/chats/${encodeURIComponent(chatId)}?$expand=lastMessagePreview`, undefined, undefined, AbortSignal.timeout(20_000));
     return r.lastMessagePreview ?? undefined;
   },
   async messages(chatId, top, signal, before) {
-    const r = await graph(`/chats/${encodeURIComponent(chatId)}/messages?$top=${Math.min(50, top)}&$orderby=createdDateTime desc${before ? `&$filter=createdDateTime lt ${new Date(before).toISOString()}` : ""}`, undefined, undefined, signal ?? AbortSignal.timeout(20_000));
+    const r = await graph(`/chats/${encodeURIComponent(chatId)}/messages?$top=${Math.min(50, top)}&$orderby=createdDateTime desc${before ? `&$filter=createdDateTime lt ${new Date(before).toISOString()}` : ""}`, undefined, undefined, signal ?? AbortSignal.timeout(20_000), 5);
     return r.value as TeamsMessage[];
   },
   async pictures(chatId, m) {

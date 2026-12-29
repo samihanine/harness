@@ -6,9 +6,9 @@ let denied = false;
 let sharePath = "";
 let gifs: { id: string; links: { link: { scope: string; type: string }; expirationDateTime?: string }[] }[] = [];
 mock.module("../../server/ms/api", () => ({
+  signedInAccount: async () => ({ id: "me", displayName: "Me" }),
   graph: async (path: string, method?: string, body?: unknown) => {
     calls.push({ path, method, body });
-    if (path === "/me?$select=id,displayName") return { id: "me", displayName: "Me" };
     if (path.startsWith("/chats/") && path.endsWith("?$expand=members")) return { id: "chat", chatType: "group", members };
     if (path === "/me/drive/root:/Assistant attachments?$select=id") return { id: "folder" };
     if (path.endsWith(":/createUploadSession")) return { uploadUrl: "https://upload.example.test/session" };
