@@ -20,29 +20,35 @@ import { viewFilter } from "./view-filter";
 /** Which report: a trainer file or a report folder of the project, or a report of the library. */
 export const which = { report: z.string().optional().describe("A -trainer.json file or a .Report folder of the project."), report_id: z.number().int().optional().describe("Or a report of the library (report.id).") };
 
-/** A picture of a report (used by the tools and by Teams answers). */
-export async function reportPicture(ctx: ToolContext, a: { report?: string; report_id?: number; page?: string; visual?: string; filters?: z.infer<typeof viewFilter>[] }) {
-  let r;
-  let state: string | undefined;
-  let page = a.page;
-  let filters: ViewFilter[] = a.filters ?? [];
+/** The report asked for, ready in Power BI (a folder's last change imported); of a trainer file, what it holds. */
+export async function reportFor(ctx: ToolContext, a: { report?: string; report_id?: number }) {
   if (a.report && kindOf(inProject(ctx.project, a.report)) === "trainer") {
     const path = inProject(ctx.project, a.report);
-    const f = await readTrainer(ctx.project, path);
-    r = await trainerReport(f);
-    if (!a.page && !a.filters?.length) {
-      // As on the user's screen when its tab is open, else as the file says.
-      if (viewerOf(ctx).tabs.some((t) => t.path === path)) state = (await ctx.browser("report.bookmark", { file: path }).catch(() => undefined)) as string | undefined;
-      if (!state) (page = f.page), (filters = trainerFilters(f));
-    }
-  } else if (a.report) {
+    const trainer = await readTrainer(ctx.project, path);
+    return { r: await trainerReport(trainer), trainer, path };
+  }
+  if (a.report) {
     const { r: folder, files } = await folderAt(ctx, a.report);
     ctx.status("Showing the folder's report in Power BI…");
     const x = await previewReport(folder.id, files, ctx.status);
     if (x.imported) ctx.effect("reload", { path: folder.path });
-    r = reportOfFolder(resolvePath(ctx.project, folder.path));
-  } else if (a.report_id) r = reportOf(ctx, a.report_id);
-  else throw new Error("Give report (a file or folder of the project) or report_id (the library).");
+    return { r: reportOfFolder(resolvePath(ctx.project, folder.path)) };
+  }
+  if (a.report_id) return { r: reportOf(ctx, a.report_id) };
+  throw new Error("Give report (a file or folder of the project) or report_id (the library).");
+}
+
+/** A picture of a report (used by the tools and by Teams answers). */
+export async function reportPicture(ctx: ToolContext, a: { report?: string; report_id?: number; page?: string; visual?: string; filters?: z.infer<typeof viewFilter>[] }) {
+  let state: string | undefined;
+  let page = a.page;
+  let filters: ViewFilter[] = a.filters ?? [];
+  const { r, trainer, path } = await reportFor(ctx, a);
+  if (trainer && !a.page && !a.filters?.length) {
+    // As on the user's screen when its tab is open, else as the file says.
+    if (viewerOf(ctx).tabs.some((t) => t.path === path)) state = (await ctx.browser("report.bookmark", { file: path }).catch(() => undefined)) as string | undefined;
+    if (!state) (page = trainer.page), (filters = trainerFilters(trainer));
+  }
   const ref = reportRef(r);
   ctx.status("Taking a picture of the report…");
   let timer: ReturnType<typeof setTimeout> | undefined;

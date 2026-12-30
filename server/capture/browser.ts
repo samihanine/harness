@@ -62,7 +62,7 @@ type Embedded = { page: Page; ref: Ref; usedAt: number; tokenAt: number; size: s
 const reports = new Map<string, Promise<Embedded>>();
 const MAX_OPEN = 5;
 
-const embedUrl = (ref: Ref) => `https://app.powerbi.com/reportEmbed?reportId=${ref.id}${ref.appId ? `&appId=${ref.appId}` : ref.groupId ? `&groupId=${ref.groupId}` : ""}`;
+export const embedUrl = (ref: Ref) => `https://app.powerbi.com/reportEmbed?reportId=${ref.id}${ref.appId ? `&appId=${ref.appId}` : ref.groupId ? `&groupId=${ref.groupId}` : ""}`;
 
 /** Runs `fn` alone on the report (the other pictures and reads of the same report wait). */
 function locked<T>(e: Embedded, fn: () => Promise<T>): Promise<T> {
@@ -117,6 +117,15 @@ async function still(e: Embedded, size: { width: number; height: number }) {
     before = now;
     await e.page.waitForTimeout(400);
   }
+}
+
+/** A page ready to embed a report (`#r`), of the server's context or of one of its own. */
+export async function reportPage(own: BrowserContext | undefined, width: number, height: number): Promise<Page> {
+  const page = own ? await own.newPage() : await newPage();
+  await page.setViewportSize({ width, height });
+  await page.setContent(`<!doctype html><html><body style="margin:0;background:#fff"><div id="r" style="width:${width}px;height:${height}px"></div></body></html>`);
+  await page.addScriptTag({ content: await script("powerbi-client/dist/powerbi.min.js") });
+  return page;
 }
 
 /** Loads the report in the page, until its first page has drawn. */
@@ -192,10 +201,7 @@ async function embedded(ref: Ref, width?: number, height?: number): Promise<Embe
   height ??= 720;
   const size = `${width}x${height}`;
   const made = (async () => {
-    const page = await newPage();
-    await page.setViewportSize({ width, height });
-    await page.setContent(`<!doctype html><html><body style="margin:0;background:#fff"><div id="r" style="width:${width}px;height:${height}px"></div></body></html>`);
-    await page.addScriptTag({ content: await script("powerbi-client/dist/powerbi.min.js") });
+    const page = await reportPage(undefined, width, height);
     // The authoring SDK reads the fields of each visual (also in view mode): the structure of view-only reports.
     await page.addScriptTag({ content: await script("powerbi-report-authoring/dist/powerbi-report-authoring.min.js") }).catch(() => undefined);
     await load(page, ref);

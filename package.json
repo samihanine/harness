@@ -7,6 +7,7 @@
     "server": "bun scripts/with-ca.ts bun server/main.ts",
     "build": "vite build",
     "start": "bun scripts/with-ca.ts bun server/main.ts --prod",
+    "sandbox": "bun scripts/with-ca.ts bun scripts/sandbox.ts",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "check": "bun scripts/with-ca.ts bun scripts/checks/agent.ts",

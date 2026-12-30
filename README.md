@@ -14,6 +14,33 @@ version.
 - **Project settings**: general instructions, terminal commands (off by default), what of the Library it may use, and the
   Teams chats linked to it: shown in the project, read only, answered by the assistant where answers are on.
 
+## Sandbox: the same tools from VS Code or a terminal
+
+```bash
+bun run sandbox                 # makes ../<this folder>-sandbox (or: bun run sandbox <folder>)
+```
+
+Open that folder in VS Code: GitHub Copilot and Claude Code read its `AGENTS.md` and its skills, and use the app's tools through
+one command, signed in as you (no MCP server).
+
+| Folder | What it holds |
+|---|---|
+| `scripts/` | `hub.ts`: `bun scripts/hub.ts tools`, `help <tool>`, `<tool> --name value`; the agent's own scripts import it |
+| `documentation/` | the Library as markdown and CSV (models, measures, reports, documents), kept up to date by the app |
+| `input/`, `output/` | your files; what the agent makes |
+| `memory/` | what the agent learned, read at each task |
+| `logs/` | every tool call, one JSON a day and time, with its whole result (real figures: keep the folder private) |
+
+Run the command again after an update of the app: its files follow, those you changed are kept. The app need not be running, but
+calls are faster when it is.
+
+## Performance and audience
+
+Ask for a query's or a visual's server timings (formula engine, storage engine, cold and warm), a model's size, a page's time by
+visual, a report's views and who has access. The engines' times need [DAX Studio](https://daxstudio.org) 3.6 or later on the
+computer (open source; `HUB_DSCMD` when it is not in its usual folder) and a Fabric / Premium workspace, or the report open in
+Power BI Desktop. The audience needs the workspace's usage metrics, opened once in Power BI.
+
 ## Run
 
 ```bash

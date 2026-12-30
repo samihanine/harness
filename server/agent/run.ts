@@ -8,7 +8,6 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { z } from "zod";
 import type { Approval, ChatEvent, ChatItem, ChatRequest, FileRef } from "@shared/types";
 import type { ConversationState, Tool, ToolContext, ToolOutput } from "@/tools/tool";
 import { askUser } from "@/tools/common/ask-user";
@@ -21,12 +20,15 @@ import { settings } from "../settings";
 import { providerFor } from "../llm";
 import { AuthError, type Block, type Message, type ToolSpec } from "../llm/types";
 import { runClaudeCode } from "../llm/claude-code";
+import { callTool, describeError, schemaOf } from "./call";
 import { screenAgent, type TurnInfo } from "./screens";
 import { currentUserId, row, rows, run } from "../db";
 import { allowedSql, idsOf, withAccess } from "../library/access";
 import { overview } from "../library/passages";
 import { folderOfConversation, freeName, NEW_TITLE, projectRow, resolvePath, type ProjectRow } from "../projects";
 import { beginChange, endChange } from "../projects/versions";
+import { logCall } from "../sandbox/call";
+import { isSandbox, sandboxText } from "../sandbox/memory";
 import { REFUSED } from "@/prompts/common";
 import { claudeCodePrompt } from "@/prompts/chat";
 import type { MessengerCapabilities } from "@shared/messenger";
@@ -56,24 +58,10 @@ setInterval(() => {
 
 export const forgetConversation = (id: string) => conversations.delete(id);
 
-const specOf = (t: Tool): ToolSpec => {
-  const schema = z.toJSONSchema(t.args) as Record<string, unknown>;
-  delete schema.$schema;
-  return { name: t.name, description: t.description, schema };
-};
+const specOf = (t: Tool): ToolSpec => ({ name: t.name, description: t.description, schema: schemaOf(t) });
 
 const asText = (o: ToolOutput) => (typeof o === "string" ? o : o.text);
 const cut = (t: string, max = RESULT_CHARS) => (t.length > max ? `${t.slice(0, max)}\n…[cut at ${max} characters]` : t);
-
-/** Readable message of anything thrown (the Power BI client rejects plain objects). */
-export function describeError(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (e && typeof e === "object") {
-    const o = e as Record<string, any>;
-    return [o.message, o.detailedMessage].filter(Boolean).join(": ") || JSON.stringify(e).slice(0, 400);
-  }
-  return String(e);
-}
 
 /* --------------------------------- The conversation's row --------------------------------- */
 
@@ -106,7 +94,10 @@ async function projectText(p: ProjectRow, teams: boolean) {
   if (p.instructions?.trim()) out.push(`Its instructions, from the user (follow them in every conversation):\n${p.instructions.trim()}`);
   // A Teams chat has only what the user wrote for the assistant in the app: the folder's files are not for it.
   for (const name of teams ? [] : ["CLAUDE.md", "AGENTS.md"]) {
-    const text = await readFile(join(p.path, name), "utf8").catch(() => "");
+    let text = await readFile(join(p.path, name), "utf8").catch(() => "");
+    // A CLAUDE.md that only sends to another file (a sandbox's: @AGENTS.md).
+    if (/^\s*@AGENTS\.md\s*$/.test(text)) continue;
+    if (isSandbox(p.path)) text = await sandboxText(p.path, text);
     if (text.trim()) {
       out.push(`The folder's ${name}:\n${text.trim().slice(0, 20_000)}`);
       break;
@@ -257,36 +248,15 @@ export async function runChat(req: ChatRequest, emit: (e: ChatEvent) => void, si
 
   /** Runs one tool call: arguments checked, output cut, every step shown. */
   const runTool = async (name: string, rawArgs: Record<string, unknown>, id: string): Promise<{ output: ToolOutput; isError: boolean }> => {
-    const t = tools.find((x) => x.name === name);
     const started = Date.now();
     say({ type: "tool", id, name, args: rawArgs, status: "running" });
-    let output: ToolOutput;
-    let isError = false;
-    try {
-      if (!t) throw new Error(`No tool "${name}". Tools: ${tools.map((x) => x.name).join(", ")}.`);
-      if (req.scope.teams) {
-        // Its answers turned off (or the chat unlinked) while it was answering.
-        const now = row<{ enabled: number }>("SELECT enabled FROM messenger_chat WHERE messenger_id = ? AND chat_id = ?", req.scope.teams.messengerId, req.scope.teams.chatId);
-        if (!now?.enabled) throw new Error("The answers were turned off in this chat.");
-      }
-      const parsed = t.args.safeParse(rawArgs ?? {});
-      if (!parsed.success) throw new Error(`Wrong arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}`);
-      try {
-        output = await allowed(() => t.run(parsed.data, ctx));
-      } catch (first) {
-        // A read tool that failed on a passing network / service error is tried once more.
-        if (t.changes || !/ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|socket hang up|Stream closed|\b(429|502|503|504)\b/i.test(describeError(first))) throw first;
-        await new Promise((r) => setTimeout(r, 1500));
-        output = await allowed(() => t.run(parsed.data, ctx));
-      }
-    } catch (e) {
-      output = describeError(e);
-      isError = true;
-    }
-    const text = cut(asText(output));
-    const images = typeof output === "string" ? [] : (output.images ?? []);
+    // A Teams chat whose answers were turned off (or that was unlinked) while it was answering.
+    const off = req.scope.teams && !row<{ enabled: number }>("SELECT enabled FROM messenger_chat WHERE messenger_id = ? AND chat_id = ?", req.scope.teams.messengerId, req.scope.teams.chatId)?.enabled;
+    const { text: whole, images, isError } = off ? { text: "The answers were turned off in this chat.", images: [], isError: true } : await callTool(tools, name, rawArgs, ctx, allowed);
+    const text = cut(whole);
     say({ type: "tool", id, name, args: rawArgs, status: isError ? "error" : "done", result: text.slice(0, 4000), images: images.length, ms: Date.now() - started });
-    return { output: typeof output === "string" ? text : { text, images }, isError };
+    if (!req.scope.teams && isSandbox(project.path)) void logCall(project.path, { by: "app", tool: name, args: rawArgs, ms: Date.now() - started, ok: !isError, result: whole }).catch(() => undefined);
+    return { output: images.length ? { text, images } : text, isError };
   };
 
   /** The turn's answer kept for the history, and the end said to the browser. */

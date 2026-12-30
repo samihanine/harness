@@ -38,6 +38,7 @@ import { folderOfConversation, moveConversation, NEW_TITLE, projectRow, removePr
 import { cleanVersions } from "./projects/versions";
 import { projectPictureRoute, projectRoutes } from "./routes/projects";
 // The elements' hooks (Power BI and the assistants follow their rows).
+import { followSandboxes, sandboxApi } from "./sandbox/call";
 import "./elements/library";
 import "./elements/report";
 import "./elements/layout";
@@ -380,6 +381,7 @@ const server = Bun.serve({
     if (url.pathname.startsWith("/api/")) {
       if (!sameOrigin(req)) return new Response("forbidden", { status: 403 });
       try {
+        if (url.pathname.startsWith("/api/sandbox/")) return await sandboxApi(req, url);
         return await withSession(req, (session) => api(req, url, session.id));
       } catch (e) {
         const status = (e as { status?: number }).status;
@@ -394,6 +396,7 @@ const server = Bun.serve({
 void cleanFiles();
 void cleanVersions();
 startTeams();
+followSandboxes();
 setInterval(() => (void cleanFiles(), void cleanVersions()), 86_400_000).unref?.();
 for (const sig of ["SIGINT", "SIGTERM"] as const)
   process.on(sig, async () => {

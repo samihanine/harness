@@ -49,6 +49,19 @@ executable (the app, the headless browser's scripts and the template's pictures 
   Settings › AI › Scripts allows them; deleting is always asked. A refusal is final. Never in Teams.
 - **Tools**: one file per tool in `src/tools/<area>/` (zod args, description, `run` on the server). Tools that act on the
   embedded report call a browser action (`ctx.browser`, `src/tools/browser/`).
+- **Performance and audience** (`src/tools/powerbi/performance.ts`, `audience.ts`; the chat and the sandboxes, never Teams):
+  `dax_performance` and `dax_studio` run DAX Studio's `dscmd.exe` (`server/pbi/dscmd.ts`, `HUB_DSCMD`; XMLA of a Fabric /
+  Premium workspace, or a file open in Power BI Desktop) with the app's Power BI token in its environment, never in its arguments;
+  without it, whole times through the API (`timeDax`), said as such. `visual_performance` opens the page in a fresh
+  browser context (`server/capture/performance.ts`). `report_audience` reads the workspace's "Usage Metrics Report" model,
+  whose tables are discovered, never assumed (`server/pbi/audience.ts`), by the API then XMLA. Check: `performance.test.ts`.
+- **Sandboxes** (`server/sandbox/`, `bun run sandbox [folder]`): a folder outside this repository (else its agent would read
+  this file), also a project of the app, for Copilot or Claude Code in VS Code / a terminal. No MCP: `scripts/hub.ts` calls the
+  chat's tools through the running app (`/api/sandbox/run`, 127.0.0.1 only) or `scripts/hub-local.ts`, so a new tool of the chat
+  is there at once. The database is the reference: `documentation/` (the Library as markdown / CSV) is written from it
+  (every 20 s while the app runs, and after each call). Its AGENTS.md and skills come from `src/prompts/sandbox.ts` and the chat's
+  prompts; `bun run sandbox` again brings them up to date, a file the user changed is kept. What `ctx.approve` asks needs
+  `--yes`. Check: `sandbox.test.ts`.
 - **Seeing what the user sees**: a headless browser on the server (`server/capture/browser.ts`, Playwright with the
   installed Edge / Chrome) embeds the report with the user's view state and takes a picture.
 - **Power BI Pro by default**: no Premium-only API. Model refreshes are never started by the AI. Every DAX query goes

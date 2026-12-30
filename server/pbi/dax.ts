@@ -139,6 +139,28 @@ async function executeDax(dataset: Ref, query: string): Promise<Rows> {
   );
 }
 
+/**
+ * How long a query takes through the API, `runs` times (never from the app's cache, in the model's queue), and the time
+ * of an empty query (the network and the service). No formula / storage engine split there: that is DAX Studio's (dscmd.ts).
+ */
+export async function timeDax(dataset: Ref, query: string, runs: number) {
+  await limits();
+  const once = async (q: string) => {
+    const done = await slot(dataset.id);
+    try {
+      const t = performance.now();
+      const rows = (await executeDax(dataset, q)).length;
+      return { ms: Math.round(performance.now() - t), rows };
+    } finally {
+      done();
+    }
+  };
+  const empty = Math.min((await once("EVALUATE {1}")).ms, (await once("EVALUATE {1}")).ms);
+  const list: { ms: number; rows: number }[] = [];
+  for (let i = 0; i < runs; i++) list.push(await once(query));
+  return { empty, runs: list };
+}
+
 /** Refreshes on a Pro (shared) capacity: 8 a day per model, by API and scheduled together (refreshes started in Power BI itself are not counted). */
 export const REFRESH_QUOTA = 8;
 

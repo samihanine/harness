@@ -14,6 +14,8 @@ import { runDax } from "@/tools/powerbi/run-dax";
 import { getReportScreenshot } from "@/tools/powerbi/screenshot";
 import { getVisualData } from "@/tools/powerbi/visual-data";
 import { getReportView, reportLink, setReportView } from "@/tools/powerbi/report-view";
+import { daxPerformance, daxStudio, visualPerformance } from "@/tools/powerbi/performance";
+import { reportAudience } from "@/tools/powerbi/audience";
 import { copyLayout, getSlideScreenshot, readPowerPoint } from "@/tools/presenter/presenter";
 import { checkAnalysis, queryFiles } from "@/tools/analysis/analysis";
 import { TEAMS_TOOLS, sendGif, sendReportPicture } from "@/tools/teams/teams";
@@ -51,7 +53,7 @@ const AGENTS: Record<ScreenId, ScreenAgent> = {
     tables: [...MODEL_TABLES, ...REPORT_TABLES, "layout", "resource"],
     tools: () => [
       askUser, ...read, undo, ...FILE_TOOLS, openSharePoint, openTabTool, closeTabsTool, createDocumentTool, exportDocumentTool,
-      getReportView, setReportView, reportLink, getReportScreenshot, getVisualData, ...FOLDER_TOOLS,
+      getReportView, setReportView, reportLink, getReportScreenshot, getVisualData, reportAudience, visualPerformance, daxPerformance, daxStudio, ...FOLDER_TOOLS,
       ...EXCEL_TOOLS, queryFiles, checkAnalysis, getSlideScreenshot, copyLayout, readPowerPoint,
     ],
     writable: () => [{ owned: true, kinds: ["layout"] }],
